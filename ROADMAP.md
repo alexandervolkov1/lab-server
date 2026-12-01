@@ -1,28 +1,30 @@
 # lab-server roadmap
 
-## Current state
+## Implemented and covered by automated tests
 
 - Processing supports descriptor-defined live parameter updates in Auto. TCP and WebSocket expose
   the policies and share the same atomic configuration path. Automated checks cover state
   preservation, pending writes, and Save and reload after hot configuration.
   [Processing API](docs/processing-api.md) · [Service tests](tests/processing_service.rs)
-- TCP and WebSocket share protocol v1 and Processing. Automated tests cover EMA/PID and output
-  ownership, a ThermalPlant experiment through startup and both transports, external experiment Save
-  and reload, and SQLite measurement and audit paths.
-  [Processing tests](tests/processing_service.rs) · [Virtual integration](tests/virtual_devices.rs)
+- TCP and WebSocket share protocol v1, subscription loss handling and Processing. Tests cover
+  EMA/PID, Authority and controller faults, a ThermalPlant experiment through startup and both
+  transports, and SQLite measurement and audit paths.
+  [Authority and faults](tests/processing_service.rs) · [Virtual integration](tests/virtual_devices.rs)
   · [Audit tests](tests/audit.rs)
 - The METAKON 513/523/533 driver implements register reads and opt-in writes with ACK and readback.
   Emulator tests cover catalog and TCP subscriptions, shared-port timing, readback, uncertain
-  writes, and port stop on framing errors. Bench confirmation remains open.
+  writes, and port stop on framing errors.
   [Driver](docs/metakon-driver.md) · [Tests](tests/metakon.rs)
 - RRG-12 implements seven read-only Modbus RTU registers, with periodic `flow_percent` by default.
   Erstevak MTM9D-KF25 implements preliminary read-only Thyracont V1 pressure in mbar. Tests use
   emulated byte streams to check decoding, errors, and mixed-protocol sequencing, including
-  startup's port-wide pacing and METAKON readback. These tests establish host behavior. Physical
-  timing, firmware behavior, and compatibility remain open. [RRG-12](docs/rrg12-driver.md) ·
+  startup's port-wide pacing and METAKON readback. [RRG-12](docs/rrg12-driver.md) ·
   [Erstevak](docs/erstevak-driver.md) · [Mixed-port tests](tests/rs485_drivers.rs)
 
-## Next steps
+## Physical bench checks
+
+The emulator results cover host behavior. Wire timing, firmware behavior, and equipment
+compatibility need bench evidence.
 
 1. Run the METAKON read-only bench procedure. Confirm model, UART, address/channel, scale, type and
    Boolean flags, frame timing, and adapter echo. [Bench procedure](docs/metakon-hardware-test.md)
@@ -38,8 +40,6 @@
    [Template](examples/rs485-readonly.toml) ·
    [Bench checks](docs/erstevak-driver.md#что-остаётся-проверить-на-шине)
 
-## Planned
-
 Use bench results to establish which instrument revisions and settings can share a bus. Any
 driver or configuration changes arising from the results require discussion.
 
@@ -51,7 +51,7 @@ driver or configuration changes arising from the results require discussion.
 - RRG-12 control writes remain outside the current driver. Discuss scope after confirming
   revision-specific write semantics. [RRG-12 limitations](docs/rrg12-driver.md#карта-и-обмен)
 
-## Open decisions
+## Open technical questions
 
 - Whether the installed Erstevak supports V1 and whether all instruments can coexist on one bus
   depend on firmware and bench evidence. Host-side spacing cannot establish that foreign frames are
@@ -59,7 +59,3 @@ driver or configuration changes arising from the results require discussion.
 - The RRG-12 manual has conflicting power-restore bit descriptions and a write example that
   conflicts with its text. Resolve these before considering write support.
   [Register and exchange notes](docs/rrg12-driver.md#карта-и-обмен)
-- The detailed architecture guide's startup driver list still names only Arduino and METAKON for
-  physical ports. The startup factory and user guide also include RRG-12 and Erstevak.
-  Documentation reconciliation remains open. [Startup guide](docs/architecture.md#запуск-и-завершение) ·
-  [Factory](src/startup.rs)

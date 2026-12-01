@@ -162,8 +162,8 @@ impl Engine {
         if node.config.type_id != config.type_id {
             return Err("stop_before_configure".into());
         }
-        let description = node.description.clone();
-        config.parameters = validate(&description, &config.parameters)?;
+        let description = &node.description;
+        config.parameters = validate(description, &config.parameters)?;
         let rewire = config.inputs != node.config.inputs;
         if node.state == State::Auto
             && (rewire
@@ -175,16 +175,16 @@ impl Engine {
         {
             return Err("stop_before_configure".into());
         }
-        let plan = self.validate_graph(&config, &description)?;
+        let plan = self.validate_graph(&config, description)?;
         let mut replacement = node.component.reconfigure(&config.parameters)?;
         if rewire {
             replacement.reset();
         }
-        let name = config.name.clone();
+        let name = &config.name;
         let (affected, changed) = if rewire {
             // Only edges entering this node change. A path from it to a
             // descendant cannot use such an edge in either validated DAG.
-            let dependents = self.dependents(&name);
+            let dependents = self.dependents(name);
             let changed = dependents
                 .iter()
                 .flat_map(|name| {
@@ -199,7 +199,7 @@ impl Engine {
         } else {
             (Vec::new(), BTreeSet::new())
         };
-        let node = self.nodes.get_mut(&name).unwrap();
+        let node = self.nodes.get_mut(name).unwrap();
         node.config = config;
         node.component = replacement;
         if rewire {

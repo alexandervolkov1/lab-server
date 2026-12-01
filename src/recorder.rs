@@ -240,7 +240,7 @@ impl RecorderHandle {
 
     pub(crate) fn next_operation(&self) -> u64 {
         self.operations
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
                 |n| n.checked_add(1),

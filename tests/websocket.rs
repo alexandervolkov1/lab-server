@@ -1595,7 +1595,8 @@ fn tcp_and_websocket_preserve_strict_ids_and_audit_invalid_mutation_frames() {
             .unwrap();
         assert_eq!(events.len(), 2 * invalid_mutations.len());
         let connection_id = events[0].1["connection_id"].as_str().unwrap();
-        for (pair, (frame, id, reply)) in events.chunks_exact(2).zip(&invalid_mutations) {
+        let (pairs, _) = events.as_chunks::<2>();
+        for (pair, (frame, id, reply)) in pairs.iter().zip(&invalid_mutations) {
             assert_eq!(pair[0].0, "rejected");
             assert_eq!(pair[1].0, "response");
             for (_, context, details) in pair {

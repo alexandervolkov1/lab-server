@@ -64,7 +64,7 @@ pub fn create_driver(device: &DeviceConfig) -> Result<DriverSetup, String> {
                     device
                         .options
                         .keys()
-                        .cloned()
+                        .map(String::as_str)
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));

@@ -80,12 +80,13 @@ PID computes a bounded output proposal from time-stamped inputs. The service han
 publishes derived results under the same gate. [Service](src/service.rs) ·
 [Continuity](src/continuity.rs) · [Processing internals](docs/processing-architecture.md)
 
-Parameter update policies belong to registered type descriptors. Both configuration commands
-validate the complete configuration and compare effective values. Auto permits changes only to
-Live parameters. The Engine validates the graph, stages the component replacement through
-`reconfigure`, and commits it with one revision increment under the service gate. A parameter
-update preserves subscriptions and existing observations. The replacement uses the new parameters
-on the next calculation and preserves mathematical state according to the component contract.
+Registered type descriptors expose the parameter policies `live` and `requires_manual`.
+Both configuration commands validate the complete configuration and compare effective values.
+Auto permits changes only to `live` parameters. The Engine validates the graph, stages the
+component replacement through `reconfigure`, and commits it with one revision increment under
+the service gate. A parameter update preserves subscriptions and existing observations. The
+replacement uses the new parameters on the next calculation and preserves mathematical state
+according to the component contract.
 
 ## Output authority
 

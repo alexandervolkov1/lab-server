@@ -55,7 +55,8 @@ Save оставляет режимы контроллеров, владение 
 `list` сортирует экземпляры по имени, ограничивает страницу также 48 KiB данных.
 `next_offset=null` означает конец. При нескольких страницах сравнивайте revision;
 при изменении конфигурации между страницами перечитайте список. `types` не зависит
-от состояния экземпляров. Схема параметра: name, unit, value_type, default.
+от состояния экземпляров. Схема параметра содержит `name`, `unit`, `value_type`,
+`default` и `update_policy` (`live` или `requires_manual`).
 value_type — tagged object с type=`float`/`integer`/`boolean`/`choice`; у числовых
 типов min/max включительны, у choice — values. Float принимает JSON number, integer
 требует целое i64; строки и Boolean не преобразуются в числа.

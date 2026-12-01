@@ -515,7 +515,7 @@ impl<P: DeviceIo> PortWorker<P> {
         let loss_epoch = Arc::new(AtomicU64::new(0));
         let observation_boundary = Arc::new(Mutex::new(()));
         let source_instance = NEXT_SOURCE
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_add(1))
             .map_err(|_| BuildError("source identity exhausted".into()))?;
         let handle = PortHandle {
             last_success: last_success.clone(),

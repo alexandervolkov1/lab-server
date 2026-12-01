@@ -9,7 +9,7 @@ use std::sync::{
 static CONNECTION: AtomicU64 = AtomicU64::new(1);
 pub(crate) fn connection_id() -> u64 {
     CONNECTION
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .expect("connection id exhausted")
 }
 
