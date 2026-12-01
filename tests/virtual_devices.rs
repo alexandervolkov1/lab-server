@@ -28,6 +28,7 @@ const HEATER: &str = "furnace1/heater_temperature";
 const SAMPLE: &str = "furnace1/sample_temperature";
 const EMA: &str = "processing/smooth/value";
 const PID: &str = "processing/loop/output";
+const SETPOINT: &str = "processing/loop/setpoint";
 
 fn connect(addr: SocketAddr) -> TcpStream {
     let socket = TcpStream::connect_timeout(&addr, WAIT).unwrap();
@@ -457,6 +458,28 @@ fn output<'a>(outputs: &'a Json, key: &str) -> &'a Json {
         .unwrap()
 }
 
+fn wait_setpoint(mut read: impl FnMut() -> Json, setpoint: f64) {
+    let deadline = Instant::now() + WAIT;
+    let mut sample_time = Json::Null;
+    loop {
+        let event = read();
+        assert_eq!(event["event"], "measurement", "{event}");
+        assert_eq!(event["status"], "ok", "{event}");
+        if event["key"] == SAMPLE {
+            sample_time = event["completed_at_unix_ms"].clone();
+            assert!(sample_time.as_u64().unwrap() > 0);
+        } else {
+            assert_eq!(event["key"], SETPOINT);
+            assert_eq!(event["unit"], "degC");
+            if !sample_time.is_null() && event["value"] == setpoint {
+                assert_eq!(event["completed_at_unix_ms"], sample_time);
+                return;
+            }
+        }
+        assert!(Instant::now() < deadline, "missing setpoint {setpoint}");
+    }
+}
+
 #[test]
 fn save_reloads_live_experiment_and_preserves_active_controller() {
     const NEW_TARGET: &str = "furnace2/power";
@@ -646,11 +669,101 @@ fn save_reloads_live_experiment_and_preserves_active_controller() {
     assert_eq!(instance(&auto, "loop")["state"], "auto");
     let before = components(&mut tcp, json!({"action":"outputs"}));
     assert_eq!(output(&before, NEW_TARGET)["mode"], "auto");
+    let mut ws = open_ws(ws_addr);
+    let mut ws_id = 0;
+    let mut ws_request = |ws: &mut tungstenite::WebSocket<TcpStream>, mut request: Json| {
+        ws_id += 1;
+        request["id"] = json!(ws_id);
+        ws.send(Message::Text(request.to_string().into())).unwrap();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = next_ws(ws);
+            if reply["id"] == ws_id {
+                return reply;
+            }
+            assert_eq!(reply["event"], "measurement", "{reply}");
+            assert!(Instant::now() < deadline);
+        }
+    };
+    let types = components(&mut tcp, json!({"action":"types"}));
+    let ws_types = ws_request(
+        &mut ws,
+        json!({"op":"components","command":{"action":"types"}}),
+    );
+    assert_eq!(ws_types["status"], "ok");
+    assert_eq!(ws_types["data"], types);
+    for (type_id, name, policy) in [
+        ("ema", "tau", "live"),
+        ("pid", "setpoint", "live"),
+        ("pid", "kp", "live"),
+        ("pid", "ki", "live"),
+        ("pid", "kd", "live"),
+        ("pid", "output_min", "requires_manual"),
+        ("pid", "output_max", "requires_manual"),
+        ("pid", "max_gap", "requires_manual"),
+    ] {
+        let description = types
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|ty| ty["type_id"] == type_id)
+            .unwrap();
+        let schema = description["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap();
+        assert_eq!(schema["update_policy"], policy);
+    }
+    let subscribe = json!({"op":"subscribe","keys":[SAMPLE, SETPOINT]});
+    assert_eq!(tcp.request(subscribe.clone())["status"], "ok");
+    assert_eq!(ws_request(&mut ws, subscribe)["status"], "ok");
+    wait_setpoint(|| tcp.read(), 46.5);
+    wait_setpoint(|| next_ws(&mut ws), 46.5);
+
+    page = components(
+        &mut tcp,
+        json!({"action":"parameter_set","name":"loop","parameter":"setpoint","value":47.5,"expected_revision":auto["revision"]}),
+    );
+    assert_eq!(page["revision"], revision + 2);
+    wait_setpoint(|| tcp.read(), 47.5);
+    wait_setpoint(|| next_ws(&mut ws), 47.5);
+    let forbidden = json!({"op":"components","command":{"action":"parameter_set","name":"loop","parameter":"output_max","value":90,"expected_revision":page["revision"]}});
+    for reply in [
+        tcp.request(forbidden.clone()),
+        ws_request(&mut ws, forbidden),
+    ] {
+        assert_eq!(reply["status"], "error");
+        assert_eq!(reply["error"], "stop_before_configure");
+    }
+    assert_eq!(components(&mut tcp, json!({"action":"list"})), page);
+    let mut configured = instance(&page, "loop")["configuration"].clone();
+    configured["parameters"]["setpoint"] = json!(48.5);
+    configured["parameters"]["kp"] = json!(2.5);
+    let changed = ws_request(
+        &mut ws,
+        json!({"op":"components","command":{"action":"configure","configuration":configured,"expected_revision":page["revision"]}}),
+    );
+    assert_eq!(changed["status"], "ok", "{changed}");
+    page = changed["data"].clone();
+    assert_eq!(page["revision"], revision + 3);
+    assert_eq!(instance(&page, "loop")["state"], "auto");
+    assert_eq!(
+        instance(&page, "loop")["incarnation"],
+        instance(&auto, "loop")["incarnation"]
+    );
+    assert_eq!(
+        instance(&page, "loop")["binding"],
+        instance(&auto, "loop")["binding"]
+    );
+    wait_setpoint(|| tcp.read(), 48.5);
+    wait_setpoint(|| next_ws(&mut ws), 48.5);
     assert_eq!(
         components(&mut tcp, json!({"action":"save"}))["revision"],
-        auto["revision"]
+        page["revision"]
     );
-    assert_eq!(components(&mut tcp, json!({"action":"list"})), auto);
+    assert_eq!(components(&mut tcp, json!({"action":"list"})), page);
     let after = components(&mut tcp, json!({"action":"outputs"}));
     for field in ["mode", "owner", "generation"] {
         assert_eq!(
@@ -658,8 +771,11 @@ fn save_reloads_live_experiment_and_preserves_active_controller() {
             output(&after, NEW_TARGET)[field]
         );
     }
-    assert_eq!(fs::read(files.experiment()).unwrap(), saved);
+    let saved_auto = fs::read_to_string(files.experiment()).unwrap();
+    assert_ne!(saved_auto.as_bytes(), saved);
+    assert!(!saved_auto.contains("update_policy"));
 
+    drop(ws);
     drop(tcp);
     running.shutdown().unwrap().unwrap();
     {

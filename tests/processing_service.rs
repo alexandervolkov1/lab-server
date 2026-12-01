@@ -134,8 +134,12 @@ fn stopping_auto_preserves_state_after_queued_write_cancellation() {
 }
 
 #[test]
-fn auto_uses_router_integer_output_and_faults_on_driver_error() {
-    check_controller_writes(&[(None, WriteResult::Success), (None, WriteResult::Failure)]);
+fn live_retune_preserves_queued_writes_and_output_authority() {
+    check_controller_writes(&[
+        (None, WriteResult::Success),
+        (None, WriteResult::Failure),
+        (None, WriteResult::SuccessAfterTimeout),
+    ]);
 }
 
 #[test]
@@ -185,8 +189,8 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
             value: &Value,
             _: &mut dyn DeviceIo,
         ) -> Result<(), DriverError> {
-            assert_eq!(*value, Value::Integer(3));
-            self.writes.fetch_add(1, Ordering::SeqCst);
+            let index = self.writes.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(*value, Value::Integer(if index == 0 { 3 } else { 7 }));
             if let Some(gate) = self.gate.take() {
                 gate.entered.send(()).unwrap();
                 gate.resume.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -203,6 +207,7 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
     }
     use WriteResult::*;
     for &(stop, write_result) in cases {
+        let retune = stop.is_none();
         let stop_during_write = matches!(
             write_result,
             LateSuccess | LateFailure | SuccessAfterTimeout
@@ -294,6 +299,7 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                 .set_keys(&["processing/loop/output".into()]);
             observations
         });
+        let original = manage(json!({"action":"list"})).unwrap();
         let mut recorded_output = None;
         service
             .apply_event_recorded(event(2), |event| {
@@ -308,14 +314,7 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                 }
             })
             .unwrap();
-        if let Some(observations) = observations {
-            // The physically rounded write is queued, and the worker has yet to start.
-            assert_eq!(writes.load(Ordering::SeqCst), 0);
-            assert_eq!(recorded_output, Some(Ok(Value::Float(2.5))));
-            assert_eq!(
-                observations.try_recv().unwrap().observation.reading,
-                Ok(Value::Float(2.5))
-            );
+        let cached_output = || {
             let mut session = Session::new(8, 65536);
             service
                 .receive_message(
@@ -324,8 +323,18 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                     Instant::now(),
                 )
                 .unwrap();
-            let reply: serde_json::Value =
-                serde_json::from_str(&session.next_message().unwrap().unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&session.next_message().unwrap().unwrap())
+                .unwrap()
+        };
+        if let Some(observations) = &observations {
+            // The physically rounded write is queued, and the worker has yet to start.
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+            assert_eq!(recorded_output, Some(Ok(Value::Float(2.5))));
+            assert_eq!(
+                observations.try_recv().unwrap().observation.reading,
+                Ok(Value::Float(2.5))
+            );
+            let reply = cached_output();
             assert_eq!(reply["status"], "ok");
             assert_eq!(reply["value"], 2.5);
         }
@@ -338,6 +347,74 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
             }
             None => {}
         };
+        let retune_controller = || {
+            let before = manage(json!({"action":"outputs"})).unwrap();
+            let tuned = manage(json!({"action":"parameter_set","name":"loop","parameter":"setpoint","value":7.5,"expected_revision":3})).unwrap();
+            assert_eq!(tuned["revision"], 4);
+            assert_eq!(tuned["instances"][0]["state"], "auto");
+            for field in ["incarnation", "binding"] {
+                assert_eq!(
+                    tuned["instances"][0][field],
+                    original["instances"][0][field]
+                );
+            }
+            assert_eq!(manage(json!({"action":"outputs"})).unwrap(), before);
+            assert_eq!(
+                manage(
+                    json!({"action":"parameter_set","name":"loop","parameter":"max_gap","value":11,"expected_revision":4})
+                ),
+                Err("stop_before_configure".into())
+            );
+            assert_eq!(
+                manage(
+                    json!({"action":"bind","name":"loop","target":"a/power","command_timeout_ms":1000,"expected_revision":4})
+                ),
+                Err("stop_in_shadow_before_bind".into())
+            );
+            assert_eq!(manage(json!({"action":"list"})).unwrap(), tuned);
+            assert_eq!(
+                router
+                    .set(
+                        1,
+                        "a/power",
+                        Value::Integer(2),
+                        Instant::now() + Duration::from_secs(1)
+                    )
+                    .err()
+                    .unwrap()
+                    .to_string(),
+                "output_owned"
+            );
+        };
+        if retune && !stop_during_write {
+            let observation = cached_output();
+            retune_controller();
+            assert_eq!(cached_output(), observation);
+            if let Some(observations) = &observations {
+                assert!(matches!(
+                    observations.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+            }
+            // Both the original proposal and the hot update precede worker startup.
+            // A new sample uses the new setpoint while the old write remains queued.
+            let mut next = None;
+            service
+                .apply_event_recorded(event(3), |event| {
+                    if let AggregatorEvent::Measurement {
+                        global_key,
+                        observation,
+                        ..
+                    } = event
+                        && global_key == "processing/loop/output"
+                    {
+                        next = Some(observation.reading.clone());
+                    }
+                })
+                .unwrap();
+            assert_eq!(next, Some(Ok(Value::Float(6.5))));
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+        }
         if cancelled {
             // The worker has not been started, so the proposal is still queued.
             stop_controller();
@@ -345,9 +422,13 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
         let join = thread::spawn(move || worker.run());
         if stop_during_write {
             started.recv_timeout(Duration::from_secs(5)).unwrap();
-            stop_controller();
+            if retune {
+                retune_controller();
+            } else {
+                stop_controller();
+            }
             let output = &manage(json!({"action":"outputs"})).unwrap()[0];
-            assert_eq!(output["mode"], "manual");
+            assert_eq!(output["mode"], if retune { "auto" } else { "manual" });
             assert_eq!(output["in_flight"], 1);
             assert_eq!(output["outcome_unknown"], false);
             if write_result == SuccessAfterTimeout {
@@ -366,21 +447,24 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
             }
             release.send(()).unwrap();
         }
-        let end = Instant::now() + Duration::from_secs(3);
         // A read queued behind the mutation proves the worker crossed its start boundary.
-        let mut read = channels.commands.read(7, "a", "raw", end).unwrap();
-        loop {
-            match read.poll(Instant::now()) {
-                lab_server::pending::Poll::Waiting(p) => {
-                    read = p;
-                    std::thread::yield_now();
+        let drain_writes = || {
+            let end = Instant::now() + Duration::from_secs(3);
+            let mut read = channels.commands.read(7, "a", "raw", end).unwrap();
+            loop {
+                match read.poll(Instant::now()) {
+                    lab_server::pending::Poll::Waiting(p) => {
+                        read = p;
+                        thread::yield_now();
+                    }
+                    lab_server::pending::Poll::Finished(
+                        lab_server::pending::Completion::Received { value: Ok(_), .. },
+                    ) => break,
+                    _ => panic!("worker failed"),
                 }
-                lab_server::pending::Poll::Finished(
-                    lab_server::pending::Completion::Received { value: Ok(_), .. },
-                ) => break,
-                _ => panic!("worker failed"),
             }
-        }
+        };
+        drain_writes();
         assert_eq!(
             writes.load(Ordering::SeqCst),
             usize::from(!cancelled),
@@ -427,9 +511,9 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                 assert_eq!(status["processing"][0]["error"], "output_failed");
             };
             for (sequence, reading) in [
-                (3, Ok(Value::Float(2.))),
-                (4, Ok(Value::Float(3.))),
-                (5, Err("sensor error".into())),
+                (4, Ok(Value::Float(2.))),
+                (5, Ok(Value::Float(3.))),
+                (6, Err("sensor error".into())),
             ] {
                 let mut sample = event(sequence);
                 let AggregatorEvent::Measurement { observation, .. } = &mut sample else {
@@ -454,7 +538,7 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                 .unwrap();
             assert_fault();
             let shadow = manage(
-                json!({"action":"state","name":"loop","state":"shadow","expected_revision":3}),
+                json!({"action":"state","name":"loop","state":"shadow","expected_revision":4}),
             )
             .unwrap();
             assert_eq!(shadow["instances"][0]["state"], "shadow");
@@ -466,6 +550,26 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
             );
         }
         service.tick_recorded(|_| {}).unwrap();
+        if successful_auto {
+            service.apply_event(event(4)).unwrap();
+            drain_writes();
+            service.tick_recorded(|_| {}).unwrap();
+            assert_eq!(writes.load(Ordering::SeqCst), 2);
+            service
+                .apply_event(AggregatorEvent::DataLost {
+                    port_id: "p".into(),
+                    loss_epoch: 1,
+                })
+                .unwrap();
+            assert_eq!(
+                manage(json!({"action":"list"})).unwrap()["instances"][0]["fault"],
+                "source_data_lost"
+            );
+            assert_eq!(
+                manage(json!({"action":"outputs"})).unwrap()[0]["mode"],
+                "manual"
+            );
+        }
         if matches!(write_result, LateFailure | SuccessAfterTimeout) {
             let list = manage(json!({"action":"list"})).unwrap();
             assert_eq!(list["instances"][0]["state"], "fault");
@@ -478,15 +582,16 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                 Err("output_fault")
             );
         }
-        assert_eq!(writes.load(Ordering::SeqCst), usize::from(!cancelled));
+        let expected_writes = usize::from(!cancelled) + usize::from(successful_auto);
+        assert_eq!(writes.load(Ordering::SeqCst), expected_writes);
         service.stop_controls();
         channels.commands.shutdown();
         join.join().unwrap();
-        assert_eq!(writes.load(Ordering::SeqCst), usize::from(!cancelled));
+        assert_eq!(writes.load(Ordering::SeqCst), expected_writes);
         recorder.shutdown().unwrap();
         let c = database.connect();
         let controller_events = c.prepare(
-            "SELECT kind FROM audit_events WHERE json_extract(context_json,'$.source')='controller' ORDER BY sequence"
+            "SELECT kind FROM audit_events WHERE json_extract(context_json,'$.source')='controller' ORDER BY id"
         ).unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
         let expected: &[&str] = if cancelled {
             &["requested", "accepted", "cancelled", "controller_result"]
@@ -507,7 +612,30 @@ fn check_controller_writes(cases: &[(Option<&str>, WriteResult)]) {
                 "controller_result",
             ]
         };
-        assert_eq!(controller_events, expected);
+        assert_eq!(
+            controller_events,
+            expected.repeat(1 + usize::from(successful_auto))
+        );
+        if retune {
+            let changes = c.prepare(
+                "SELECT kind, json_extract(details_json,'$.revision_before'), json_extract(details_json,'$.revision_after'), json_extract(details_json,'$.result.Err')
+                 FROM audit_events WHERE json_extract(context_json,'$.request.command.action')='parameter_set'
+                   AND kind IN ('applied', 'rejected') ORDER BY id"
+            ).unwrap().query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?)))
+                .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(
+                changes,
+                [
+                    ("applied".into(), 3, 4, None),
+                    (
+                        "rejected".into(),
+                        4,
+                        4,
+                        Some("stop_before_configure".into())
+                    ),
+                ]
+            );
+        }
         let status: String = c.query_row(
             "SELECT json_extract(details_json,'$.status') FROM audit_events WHERE kind='controller_result'", [], |row| row.get(0)
         ).unwrap();

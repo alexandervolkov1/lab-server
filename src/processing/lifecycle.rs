@@ -1,7 +1,7 @@
 //! Component configuration, state transitions and management snapshots.
 
 use super::execution::FaultUpdate;
-use super::schema::{identifier, validate};
+use super::schema::{UpdatePolicy, identifier, validate};
 use super::{Configuration, Engine, Instance, Kind, MAX_COMPONENTS, State, signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -159,14 +159,24 @@ impl Engine {
     ) -> Result<BTreeSet<String>, String> {
         self.check_revision(expected)?;
         let node = self.nodes.get(&config.name).ok_or("unknown_instance")?;
-        if node.config.type_id != config.type_id || node.state == State::Auto {
+        if node.config.type_id != config.type_id {
             return Err("stop_before_configure".into());
         }
         let description = node.description.clone();
         config.parameters = validate(&description, &config.parameters)?;
+        let rewire = config.inputs != node.config.inputs;
+        if node.state == State::Auto
+            && (rewire
+                || config.max_age_ms != node.config.max_age_ms
+                || description.parameters.iter().any(|p| {
+                    p.update_policy == UpdatePolicy::RequiresManual
+                        && p.value_changed(&node.config.parameters, &config.parameters)
+                }))
+        {
+            return Err("stop_before_configure".into());
+        }
         let plan = self.validate_graph(&config, &description)?;
         let mut replacement = node.component.reconfigure(&config.parameters)?;
-        let rewire = config.inputs != node.config.inputs;
         if rewire {
             replacement.reset();
         }

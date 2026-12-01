@@ -28,10 +28,10 @@ impl ComponentFactory for PidFactory {
             })
             .collect(),
             parameters: vec![
-                float_parameter("setpoint", 0., -1e12, 1e12, ""),
-                float_parameter("kp", 1., 0., 1e12, ""),
-                float_parameter("ki", 0., 0., 1e12, "1/s"),
-                float_parameter("kd", 0., 0., 1e12, "s"),
+                float_parameter("setpoint", 0., -1e12, 1e12, "").live(),
+                float_parameter("kp", 1., 0., 1e12, "").live(),
+                float_parameter("ki", 0., 0., 1e12, "1/s").live(),
+                float_parameter("kd", 0., 0., 1e12, "s").live(),
                 float_parameter("output_min", 0., -1e12, 1e12, ""),
                 float_parameter("output_max", 100., -1e12, 1e12, ""),
                 float_parameter("max_gap", 10., 0.000001, 86400., "s"),
@@ -128,9 +128,11 @@ impl Component for Pid {
         check(p)?;
         let mut next = self.clone();
         next.parameters = p.clone();
-        next.integral = next
-            .integral
-            .clamp(next.p("output_min"), next.p("output_max"));
+        let min = next.p("output_min");
+        let max = next.p("output_max");
+        if min != self.p("output_min") || max != self.p("output_max") {
+            next.integral = next.integral.clamp(min, max);
+        }
         Ok(Box::new(next))
     }
 }

@@ -80,6 +80,13 @@ PID computes a bounded output proposal from time-stamped inputs. The service han
 publishes derived results under the same gate. [Service](src/service.rs) ·
 [Continuity](src/continuity.rs) · [Processing internals](docs/processing-architecture.md)
 
+Parameter update policies belong to registered type descriptors. Both configuration commands
+validate the complete configuration and compare effective values. Auto permits changes only to
+Live parameters. The Engine validates the graph, stages the component replacement through
+`reconfigure`, and commits it with one revision increment under the service gate. A parameter
+update preserves subscriptions and existing observations. The replacement uses the new parameters
+on the next calculation and preserves mathematical state according to the component contract.
+
 ## Output authority
 
 - **Manual** is the output's unowned state, in which valid client writes can be admitted. **Shadow**
@@ -96,6 +103,9 @@ publishes derived results under the same gate. [Service](src/service.rs) ·
   its outputs busy until it completes. A controller has at most one pending write. An uncertain
   outcome latches the affected output against Auto until restart, even after late completion.
   Explicit manual writes can still be admitted once the output is unowned and idle.
+- A live parameter update preserves the Auto state, controller incarnation, binding, owner,
+  authority generation, and pending write. An earlier proposal can execute after the update.
+  The update creates no immediate proposal and provides no guarantee of bumpless transfer.
 - Leaving Auto or faulting releases ownership. Recovery requires an explicit return to Shadow and
   fresh inputs before Auto. A release, fault, or shutdown sends no automatic safe value. ACK
   establishes protocol-level completion. Physical state and plant interlocks remain the operator's

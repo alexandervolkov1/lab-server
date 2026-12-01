@@ -113,6 +113,7 @@ impl ComponentFactory for ResetFactory {
                     .into(),
             },
             default: json!("root"),
+            update_policy: UpdatePolicy::default(),
         }];
         description
     }
@@ -385,12 +386,14 @@ fn parameter_set_validates_all_schema_types_without_coercion() {
                         max: i64::MAX,
                     },
                     default: json!(0),
+                    update_policy: UpdatePolicy::default(),
                 },
                 ParameterSchema {
                     name: "enabled".into(),
                     unit: String::new(),
                     value_type: ParameterType::Boolean,
                     default: json!(false),
+                    update_policy: UpdatePolicy::default(),
                 },
                 ParameterSchema {
                     name: "mode".into(),
@@ -399,6 +402,7 @@ fn parameter_set_validates_all_schema_types_without_coercion() {
                         values: vec!["a".into(), "b".into()],
                     },
                     default: json!("a"),
+                    update_policy: UpdatePolicy::default(),
                 },
             ]);
             d
@@ -437,6 +441,296 @@ fn parameter_set_validates_all_schema_types_without_coercion() {
         assert!(e.parameter_set("typed", p.into(), v, None).is_err());
         assert_eq!(e.list(), before);
     }
+}
+
+#[derive(Clone, Default)]
+struct Accumulator {
+    total: f64,
+    scale: f64,
+    offset: f64,
+}
+
+struct AccumulatorFactory;
+
+impl ComponentFactory for AccumulatorFactory {
+    fn describe(&self) -> TypeDescription {
+        TypeDescription {
+            type_id: "accumulator".into(),
+            kind: Kind::Controller,
+            inputs: vec!["input".into()],
+            outputs: vec![Output {
+                name: "value".into(),
+                unit: None,
+            }],
+            proposal: Some("value".into()),
+            parameters: vec![
+                float_parameter("scale", 1., 0., 10., "").live(),
+                float_parameter("offset", 0., 0., 10., "").live(),
+                float_parameter("limit", 1., 0., 10., ""),
+                ParameterSchema {
+                    name: "counter_limit".into(),
+                    unit: String::new(),
+                    value_type: ParameterType::Integer {
+                        min: 0,
+                        max: i64::MAX,
+                    },
+                    default: json!(i64::MAX),
+                    update_policy: UpdatePolicy::RequiresManual,
+                },
+            ],
+        }
+    }
+
+    fn create(&self, parameters: &Parameters) -> Result<Box<dyn Component>, String> {
+        Accumulator::default().reconfigure(parameters)
+    }
+}
+
+impl Component for Accumulator {
+    fn process(&mut self, inputs: &Inputs) -> Result<Calculation, String> {
+        self.total += number(inputs, "input")? * self.scale + self.offset;
+        Ok(BTreeMap::from([("value".into(), self.total)]))
+    }
+
+    fn reset(&mut self) {
+        self.total = 0.;
+    }
+
+    fn reconfigure(&self, parameters: &Parameters) -> Result<Box<dyn Component>, String> {
+        let scale = parameters["scale"].as_f64().unwrap();
+        let offset = parameters["offset"].as_f64().unwrap();
+        if scale == offset {
+            return Err("invalid_accumulator".into());
+        }
+        Ok(Box::new(Self {
+            total: self.total,
+            scale,
+            offset,
+        }))
+    }
+}
+
+fn process_at(e: &mut Engine, start: Instant, t: u64, value: f64) -> BTreeMap<String, Value> {
+    let elapsed = Duration::from_secs(t);
+    e.process(
+        "a/raw".into(),
+        Observation {
+            source: "raw".into(),
+            unit: "C".into(),
+            completed_at: SystemTime::UNIX_EPOCH + elapsed,
+            metadata: Some(SourceMetadata {
+                source_instance: 1,
+                sequence: t + 1,
+                generation: 0,
+                acquired_at: start + elapsed,
+                elapsed,
+            }),
+            reading: Ok(Value::Float(value)),
+        },
+        start + elapsed,
+    )
+    .into_iter()
+    .map(|p| (p.key, p.observation.reading.unwrap()))
+    .collect()
+}
+
+#[test]
+fn live_configuration_uses_registered_policy_and_preserves_component_state() {
+    let mut registry = Registry::default();
+    registry.register(AccumulatorFactory).unwrap();
+    let mut e = Engine::new(registry, engine().catalog());
+    let mut c = Configuration {
+        type_id: "accumulator".into(),
+        ..config("loop", "a/raw")
+    };
+    c.parameters.insert("limit".into(), json!(2));
+    e.create(c.clone(), 0).unwrap();
+    e.set_state("loop", State::Auto, 1).unwrap();
+    let start = Instant::now();
+    let key = "processing/loop/value";
+    assert_eq!(process_at(&mut e, start, 0, 3.)[key], Value::Float(3.));
+
+    e.parameter_set("loop", "scale".into(), json!(2), None)
+        .unwrap();
+    assert_eq!(e.revision, 3);
+    assert_eq!(process_at(&mut e, start, 1, 3.)[key], Value::Float(9.));
+    c.parameters = serde_json::from_value(json!({"scale":3,"offset":1,"limit":2.0})).unwrap();
+    e.configure(c.clone(), 3).unwrap(); // Equivalent Float and omitted default Integer.
+    assert_eq!(e.revision, 4);
+    assert_eq!(e.state("loop"), Some((State::Auto, 1)));
+    assert_eq!(process_at(&mut e, start, 2, 3.)[key], Value::Float(19.));
+
+    let before = e.list();
+    for (parameter, value, revision, error) in [
+        (
+            "counter_limit",
+            json!(i64::MAX - 1),
+            None,
+            "stop_before_configure",
+        ),
+        (
+            "counter_limit",
+            json!(2.0),
+            None,
+            "invalid_parameter:counter_limit",
+        ),
+        ("scale", json!(true), None, "invalid_parameter:scale"),
+        ("scale", json!(11), None, "invalid_parameter:scale"),
+        ("scale", json!(1), None, "invalid_accumulator"),
+        ("scale", json!(4), Some(3), "revision_conflict"),
+    ] {
+        assert_eq!(
+            e.parameter_set("loop", parameter.into(), value, revision),
+            Err(error.into())
+        );
+        assert_eq!(e.list(), before);
+    }
+    let mut mixed = c.clone();
+    mixed.parameters.insert("scale".into(), json!(7));
+    mixed.parameters.insert("limit".into(), json!(3));
+    let mut omitted_manual = c.clone();
+    omitted_manual.parameters.remove("limit");
+    for changed in [
+        mixed,
+        omitted_manual,
+        Configuration {
+            inputs: BTreeMap::from([("input".into(), key.into())]),
+            ..c.clone()
+        },
+        Configuration {
+            max_age_ms: 2000,
+            ..c.clone()
+        },
+        Configuration {
+            type_id: "pid".into(),
+            ..c.clone()
+        },
+    ] {
+        assert_eq!(e.configure(changed, 4), Err("stop_before_configure".into()));
+        assert_eq!(e.list(), before);
+        assert!(e.invalid_outputs().is_empty());
+    }
+    assert_eq!(process_at(&mut e, start, 3, 3.)[key], Value::Float(29.));
+    e.parameter_set("loop", "limit".into(), json!(2.0), Some(4))
+        .unwrap();
+    assert_eq!(e.revision, 5);
+    c.parameters.remove("offset");
+    e.configure(c.clone(), 5).unwrap();
+    assert_eq!(process_at(&mut e, start, 4, 3.)[key], Value::Float(38.));
+    e.set_state("loop", State::Shadow, 6).unwrap();
+    assert_eq!(
+        e.configure(
+            Configuration {
+                type_id: "pid".into(),
+                ..c
+            },
+            7
+        ),
+        Err("stop_before_configure".into())
+    );
+    e.parameter_set("loop", "counter_limit".into(), json!(i64::MAX - 1), Some(7))
+        .unwrap();
+    assert_eq!(
+        e.list()["instances"][0]["configuration"]["parameters"]["counter_limit"],
+        json!(i64::MAX - 1)
+    );
+    assert_eq!(e.revision, 8);
+}
+
+#[test]
+fn pid_auto_retune_keeps_integral_and_derivative_history() {
+    let mut e = Engine::new(builtins(), engine().catalog());
+    let mut c = Configuration {
+        type_id: "pid".into(),
+        ..config("loop", "a/raw")
+    };
+    c.parameters = serde_json::from_value(json!({
+        "setpoint":16, "kp":2, "ki":1, "kd":1, "output_min":10, "output_max":30, "max_gap":5
+    }))
+    .unwrap();
+    e.create(c.clone(), 0).unwrap();
+    e.set_state("loop", State::Auto, 1).unwrap();
+    let start = Instant::now();
+    let check = |values: BTreeMap<String, Value>, expected: [f64; 5]| {
+        for (output, value) in ["setpoint", "p", "i", "d", "output"]
+            .into_iter()
+            .zip(expected)
+        {
+            assert_eq!(
+                values[&format!("processing/loop/{output}")],
+                Value::Float(value),
+                "{output}"
+            );
+        }
+    };
+    check(process_at(&mut e, start, 0, 13.), [16., 6., 0., 0., 10.]);
+    check(process_at(&mut e, start, 1, 14.), [16., 4., 2., -1., 10.]);
+    e.parameter_set("loop", "setpoint".into(), json!(20), Some(2))
+        .unwrap();
+    c.parameters.extend([
+        ("setpoint".into(), json!(20)),
+        ("kp".into(), json!(3)),
+        ("ki".into(), json!(2)),
+        ("kd".into(), json!(4)),
+    ]);
+    e.configure(c, 3).unwrap();
+    let before = e.list();
+    for (parameter, value) in [("output_min", 0), ("output_max", 40), ("max_gap", 6)] {
+        assert_eq!(
+            e.parameter_set("loop", parameter.into(), json!(value), Some(4)),
+            Err("stop_before_configure".into())
+        );
+        assert_eq!(e.list(), before);
+    }
+    check(process_at(&mut e, start, 2, 15.), [20., 15., 12., -4., 23.]);
+    check(process_at(&mut e, start, 3, 10.), [20., 30., 12., 20., 30.]);
+    assert_eq!(e.state("loop"), Some((State::Auto, 1)));
+}
+
+#[test]
+fn ema_retune_preserves_downstream_auto_history_and_freshness_deadline() {
+    let mut e = Engine::new(builtins(), engine().catalog());
+    let ema = Configuration {
+        type_id: "ema".into(),
+        max_age_ms: 5000,
+        ..config("smooth", "a/raw")
+    };
+    let pid = Configuration {
+        type_id: "pid".into(),
+        parameters: BTreeMap::from([("setpoint".into(), json!(30)), ("ki".into(), json!(1))]),
+        ..config("loop", "processing/smooth/value")
+    };
+    e.create(ema, 0).unwrap();
+    e.create(pid, 1).unwrap();
+    e.set_state("loop", State::Auto, 2).unwrap();
+    let start = Instant::now();
+    process_at(&mut e, start, 0, 10.);
+    assert_eq!(
+        process_at(&mut e, start, 1, 10.)["processing/loop/i"],
+        Value::Float(20.)
+    );
+    let deadline = e.proposal_deadline("loop").unwrap();
+    e.parameter_set("smooth", "tau".into(), json!(2), Some(3))
+        .unwrap();
+    assert_eq!(e.proposal_deadline("loop"), Some(deadline));
+    assert!(e.invalid_outputs().is_empty());
+    let next = process_at(&mut e, start, 2, 20.);
+    assert_eq!(e.state("loop"), Some((State::Auto, 2)));
+    let float = |key| match next[key] {
+        Value::Float(v) => v,
+        ref other => panic!("expected float, got {other:?}"),
+    };
+    assert!((float("processing/smooth/value") - 13.934_693_402_873_666).abs() < 1e-12);
+    assert!((float("processing/loop/i") - 36.065_306_597_126_34).abs() < 1e-12);
+    e.parameter_set("loop", "kp".into(), json!(2), Some(4))
+        .unwrap();
+    assert_eq!(
+        e.proposal_deadline("loop"),
+        Some(start + Duration::from_secs(3))
+    );
+    e.tick(start + Duration::from_millis(3001));
+    assert_eq!(e.state("loop"), Some((State::Fault, 2)));
+    assert_eq!(e.list()["instances"][0]["fault"], "stale_input");
 }
 
 #[test]

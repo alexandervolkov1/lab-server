@@ -2,6 +2,10 @@
 
 ## Current state
 
+- Processing supports descriptor-defined live parameter updates in Auto. TCP and WebSocket expose
+  the policies and share the same atomic configuration path. Automated checks cover state
+  preservation, pending writes, and Save and reload after hot configuration.
+  [Processing API](docs/processing-api.md) · [Service tests](tests/processing_service.rs)
 - TCP and WebSocket share protocol v1 and Processing. Automated tests cover EMA/PID and output
   ownership, a ThermalPlant experiment through startup and both transports, external experiment Save
   and reload, and SQLite measurement and audit paths.

@@ -701,6 +701,40 @@ fn parameter_set_is_atomic_and_concurrent_edits_preserve_other_parameters() {
 }
 
 #[test]
+fn live_retune_leaves_the_service_watchdog_on_the_original_sample_deadline() {
+    let f = Fixture::new();
+    let mut c = pid_config("loop", "a/x");
+    c["max_age_ms"] = json!(2000);
+    f.manage(json!({"action":"create","configuration":c,"expected_revision":0}));
+    f.manage(json!({"action":"bind","name":"loop","target":"a/power","command_timeout_ms":1000,"expected_revision":1}));
+    let sample = f.event("a/x", 10.);
+    let AggregatorEvent::Measurement { observation, .. } = &sample else {
+        unreachable!()
+    };
+    let expires = observation.metadata.as_ref().unwrap().acquired_at + Duration::from_secs(2);
+    f.service.apply_event(sample).unwrap();
+    f.manage(json!({"action":"state","name":"loop","state":"auto","expected_revision":2}));
+    let output = f.manage(json!({"action":"outputs"}))[1].clone();
+    assert_eq!(output["mode"], "auto");
+    let midpoint = expires - Duration::from_secs(1);
+    std::thread::sleep(midpoint.saturating_duration_since(Instant::now()));
+    let tuned = f
+        .manage(json!({"action":"parameter_set","name":"loop","parameter":"setpoint","value":35.}));
+    assert_eq!(tuned["instances"][0]["state"], "auto");
+    assert_eq!(f.manage(json!({"action":"outputs"}))[1], output);
+    let after_expiry = expires + Duration::from_millis(1);
+    while let Some(remaining) = after_expiry.checked_duration_since(Instant::now()) {
+        std::thread::sleep(remaining);
+    }
+    f.service.tick_recorded(|_| {}).unwrap();
+    let fault = f.manage(json!({"action":"list"}));
+    assert_eq!(fault["revision"], tuned["revision"]);
+    assert_eq!(fault["instances"][0]["state"], "fault");
+    assert_eq!(fault["instances"][0]["fault"], "stale_input");
+    assert_eq!(f.manage(json!({"action":"outputs"}))[1]["mode"], "manual");
+}
+
+#[test]
 fn dynamic_filter_replacement_requires_explicit_controller_recovery() {
     let mut f = Fixture::new();
     create(&f, "smooth", "a/x", 0);
@@ -713,7 +747,7 @@ fn dynamic_filter_replacement_requires_explicit_controller_recovery() {
     f.manage(json!({"action":"state","name":"loop","state":"auto","expected_revision":3}));
     let auto = f.manage(json!({"action":"list"}));
     assert_eq!(f.manage(json!({"action":"outputs"}))[1]["mode"], "auto");
-    assert_eq!(f.service.manage(serde_json::from_value(json!({"action":"parameter_set","name":"loop","parameter":"setpoint","value":35.})).unwrap()).unwrap_err(), "stop_before_configure");
+    assert_eq!(f.service.manage(serde_json::from_value(json!({"action":"parameter_set","name":"loop","parameter":"output_max","value":35.})).unwrap()).unwrap_err(), "stop_before_configure");
     assert_eq!(f.manage(json!({"action":"list"})), auto);
     f.manage(json!({"action":"state","name":"loop","state":"shadow","expected_revision":4}));
     assert!(

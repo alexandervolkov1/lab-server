@@ -13,12 +13,38 @@ pub enum ParameterType {
     Boolean,
     Choice { values: Vec<String> },
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePolicy {
+    Live,
+    #[default]
+    RequiresManual,
+}
+
 #[derive(Clone, Serialize)]
 pub struct ParameterSchema {
     pub name: String,
     pub unit: String,
     pub value_type: ParameterType,
     pub default: Json,
+    pub update_policy: UpdatePolicy,
+}
+
+impl ParameterSchema {
+    pub fn live(mut self) -> Self {
+        self.update_policy = UpdatePolicy::Live;
+        self
+    }
+
+    pub(super) fn value_changed(&self, before: &Parameters, after: &Parameters) -> bool {
+        let before = &before[&self.name];
+        let after = &after[&self.name];
+        match self.value_type {
+            ParameterType::Float { .. } => before.as_f64() != after.as_f64(),
+            ParameterType::Integer { .. } => before.as_i64() != after.as_i64(),
+            ParameterType::Boolean | ParameterType::Choice { .. } => before != after,
+        }
+    }
 }
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -151,5 +177,6 @@ pub fn float_parameter(
         unit: unit.into(),
         value_type: ParameterType::Float { min, max },
         default: json!(default),
+        update_policy: UpdatePolicy::default(),
     }
 }

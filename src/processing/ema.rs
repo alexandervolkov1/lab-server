@@ -15,7 +15,7 @@ impl ComponentFactory for EmaFactory {
                 name: "value".into(),
                 unit: None,
             }],
-            parameters: vec![float_parameter("tau", 1., 0.000001, 86_400., "s")],
+            parameters: vec![float_parameter("tau", 1., 0.000001, 86_400., "s").live()],
             proposal: None,
         }
     }

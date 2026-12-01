@@ -14,7 +14,7 @@ pub use execution::{Produced, number};
 pub use lifecycle::Management;
 pub use schema::{
     Component, ComponentFactory, Kind, Output, ParameterSchema, ParameterType, Registry,
-    TypeDescription, float_parameter,
+    TypeDescription, UpdatePolicy, float_parameter,
 };
 
 pub type Parameters = BTreeMap<String, Json>;
