@@ -82,7 +82,7 @@ fn zero_virtual_period_is_rejected_before_opening_resources() {
     let mut config =
         ServerConfig::from_toml(include_str!("../../examples/virtual-plant.toml")).unwrap();
     let mut physical =
-        ServerConfig::from_toml(include_str!("../../examples/processing.toml")).unwrap();
+        ServerConfig::from_toml(include_str!("../../examples/arduino.toml")).unwrap();
     physical.devices[0].id = "physical_furnace".into();
     config.ports = physical.ports;
     config.devices.extend(physical.devices);

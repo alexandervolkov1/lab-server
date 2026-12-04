@@ -9,7 +9,7 @@ use experiment_files::ExperimentFiles;
 
 #[test]
 fn processing_example_and_strict_startup_schema() {
-    let example = include_str!("../examples/processing.toml");
+    let example = include_str!("../examples/arduino.toml");
     let config = lab_server::config::ServerConfig::from_toml(example).unwrap();
     let components = config.processing.unwrap().components;
     assert_eq!(components.len(), 2);
@@ -791,11 +791,11 @@ fn explicitly_empty_port_and_device_lists_are_allowed() {
 
 #[test]
 fn shipped_example_loads_and_matches_string_api() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/processing.toml");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/arduino.toml");
     let config = ServerConfig::load(path).unwrap();
     assert_eq!(
         config,
-        ServerConfig::from_toml(include_str!("../examples/processing.toml")).unwrap()
+        ServerConfig::from_toml(include_str!("../examples/arduino.toml")).unwrap()
     );
     assert_eq!(config.ports.len(), 1);
     assert_eq!(config.devices[0].driver, "arduino");

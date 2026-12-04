@@ -7,7 +7,7 @@
 список `[[components]]`. Относительный путь разрешается от каталога основного TOML.
 Эти способы взаимоисключающие. В обоих случаях экземпляр описывают поля `Configuration`
 (`name`, `type_id`, `inputs`, `parameters`, `max_age_ms`) и необязательная таблица
-`binding` с `target` и `command_timeout_ms`. [Встроенный пример](../examples/processing.toml)
+`binding` с `target` и `command_timeout_ms`. [Встроенный пример](../examples/arduino.toml)
 и [пример с внешним файлом](../examples/virtual-plant-external.toml).
 Порядок объявлений свободный. Сервер сортирует полный граф по зависимостям и среди
 готовых компонентов выбирает первый по имени. Это определяет и порядок присвоения

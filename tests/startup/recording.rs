@@ -497,3 +497,86 @@ fn independent_audit_and_measurement_modes() {
         }
     }
 }
+
+#[test]
+fn arduino_profile_records_measurements_and_manual_command_audit() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/arduino.toml");
+    let mut config = ServerConfig::load(path).unwrap();
+    config.tcp.bind.set_port(0);
+    let database = Database::new();
+    let recording = config.recording.as_mut().unwrap();
+    assert!(recording.enabled && recording.audit_enabled);
+    assert_eq!(
+        recording.path.as_deref(),
+        Some(std::path::Path::new("arduino.sqlite3"))
+    );
+    recording.path = Some(database.0.clone());
+
+    let probe = Arc::new(PortProbe::default());
+    let server = start_with(&config, create_driver, |_, _| {
+        Ok(FakeIo {
+            input: Cursor::default(),
+            probe: probe.clone(),
+        })
+    })
+    .unwrap();
+    let running = Running::new(server);
+    let mut client = Client::new(running.addr);
+    let graph = client.request(json!({"op":"components","command":{"action":"list"}}));
+    let instances = graph["data"]["instances"].as_array().unwrap();
+    for (name, state) in [("loop", "shadow"), ("smooth", "running")] {
+        let instance = instances
+            .iter()
+            .find(|instance| instance["configuration"]["name"] == name)
+            .unwrap();
+        assert_eq!(instance["state"], state);
+    }
+    let outputs = client.request(json!({"op":"components","command":{"action":"outputs"}}));
+    let power = outputs["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|output| output["key"] == "furnace1/power")
+        .unwrap();
+    assert_eq!(power["mode"], "manual");
+    assert!(power["owner"].is_null());
+
+    let keys = ["furnace1/sample_temperature", "processing/loop/output"];
+    assert_eq!(
+        client.request(json!({"op":"subscribe","keys":keys}))["status"],
+        "ok"
+    );
+    assert_eq!(client.event(keys[0])["value"].as_f64(), Some(17.0));
+    assert_eq!(client.event(keys[1])["status"], "ok");
+    assert_eq!(
+        client.request(json!({"op":"set","key":"furnace1/power","value":30}))["status"],
+        "ok"
+    );
+    drop(client);
+    drop(running);
+
+    let calls = probe.calls.lock().unwrap();
+    let writes: Vec<_> = calls.iter().filter(|call| call.contains(" set ")).collect();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].ends_with(" set power 30\n"));
+    let conn = database.connect();
+    assert_eq!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM sessions WHERE ended_at_ns IS NOT NULL AND measurements_enabled=1 AND audit_enabled=1"
+        ),
+        1
+    );
+    assert!(
+        scalar(
+            &conn,
+            "SELECT count(*) FROM measurements WHERE global_key='furnace1/sample_temperature' AND real_value=17"
+        ) > 0
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM audit_events a JOIN audit_events b USING (session_id, operation_id)
+            WHERE a.kind='started' AND json_extract(a.context_json, '$.request.op')='set'
+            AND b.kind='completed' AND json_extract(b.details_json, '$.status')='ok'"),
+        1
+    );
+}

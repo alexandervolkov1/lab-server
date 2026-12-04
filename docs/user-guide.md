@@ -20,8 +20,7 @@ cargo run --release -- --config examples/virtual-plant-external.toml
 | --- | --- |
 | [virtual-plant-external.toml](../examples/virtual-plant-external.toml) | ThermalPlant, внешний граф EMA/PID, SQLite и аудит |
 | [virtual-plant.toml](../examples/virtual-plant.toml) | ThermalPlant и встроенные компоненты |
-| [arduino.toml](../examples/arduino.toml) | Физическая Arduino |
-| [processing.toml](../examples/processing.toml) | Arduino с EMA и PID |
+| [arduino.toml](../examples/arduino.toml) | Физическая Arduino с EMA, PID, записью измерений и аудитом |
 | [metakon-readonly.toml](../examples/metakon-readonly.toml) | Первый запуск МЕТАКОН в режиме чтения |
 | [rs485-readonly.toml](../examples/rs485-readonly.toml) | Три МЕТАКОН и РРГ-12 на общей RS-485, только чтение |
 | [websocket.toml](../examples/websocket.toml) | Проверка обоих транспортов с пустым каталогом |

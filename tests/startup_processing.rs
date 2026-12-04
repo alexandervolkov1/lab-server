@@ -60,7 +60,7 @@ command_timeout_ms = 1000
 fn main_document(graph: &str) -> String {
     format!(
         "{}\n{graph}",
-        include_str!("../examples/arduino.toml").replace("127.0.0.1:7240", "127.0.0.1:0")
+        include_str!("fixtures/arduino-operator.toml").replace("127.0.0.1:7240", "127.0.0.1:0")
     )
 }
 

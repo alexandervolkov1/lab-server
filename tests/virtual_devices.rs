@@ -373,7 +373,7 @@ fn mixed_startup_injects_only_physical_ports_and_keeps_virtual_instances_indepen
     device.port = port.id.clone();
     config.virtual_ports.push(port);
     config.devices.push(device);
-    let physical = ServerConfig::from_toml(include_str!("../examples/processing.toml")).unwrap();
+    let physical = ServerConfig::from_toml(include_str!("../examples/arduino.toml")).unwrap();
     config.ports = physical.ports;
     config
         .devices

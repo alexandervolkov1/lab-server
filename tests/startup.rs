@@ -481,7 +481,8 @@ fn tcp_bind_failure_is_fatal_before_hardware_open() {
 
 #[test]
 fn real_arduino_factory_uses_one_reset_delay_and_global_keys() {
-    let mut config = ServerConfig::from_toml(include_str!("../examples/arduino.toml")).unwrap();
+    let mut config =
+        ServerConfig::from_toml(include_str!("fixtures/arduino-operator.toml")).unwrap();
     config.tcp.bind.set_port(0);
     let mut second = config.devices[0].clone();
     second.id = "second".into();

@@ -1,7 +1,12 @@
-# Runnable configuration: one Arduino on COM3, 57600 baud.
-# TCP keys: furnace1/sample_temperature, furnace1/power, etc.
+# Arduino with startup EMA and PID. Set the port name for your equipment.
+# EMA starts Running; PID starts Shadow. Binding keeps the output Manual.
 [tcp]
 bind = "127.0.0.1:7240"
+
+[recording]
+enabled = true
+audit_enabled = true
+path = "arduino.sqlite3"
 
 [[ports]]
 id = "arduino_link"
@@ -18,7 +23,29 @@ id = "furnace1"
 driver = "arduino"
 port = "arduino_link"
 
-# Optional per-device overrides; omitted parameters keep driver defaults.
-# [devices.poll_periods_ms]
-# sample_temperature = 1000
-# power = 2000
+[[processing.components]]
+name = "smooth"
+type_id = "ema"
+max_age_ms = 5000
+[processing.components.inputs]
+input = "furnace1/sample_temperature"
+[processing.components.parameters]
+tau = 2.0
+
+[[processing.components]]
+name = "loop"
+type_id = "pid"
+max_age_ms = 5000
+[processing.components.inputs]
+input = "processing/smooth/value"
+[processing.components.parameters]
+setpoint = 20.0
+kp = 2.0
+ki = 0.1
+kd = 0.0
+output_min = 0.0
+output_max = 100.0
+max_gap = 5.0
+[processing.components.binding]
+target = "furnace1/power"
+command_timeout_ms = 1000
