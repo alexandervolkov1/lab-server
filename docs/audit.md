@@ -1,10 +1,15 @@
-# Журнал управляющих операций
+# Запись измерений и аудит в SQLite
 
-Журнал позволяет связать инициатора, запрос, допуск, вызов драйвера и сформированный
-сервером результат. Это журнал фактов исполнения, а не подтверждение физического
-состояния оборудования или доставки ответа клиенту. Чтения (`get`, `describe`,
-`ping`, подписки, `server_status`, `components types/list/outputs`) не записываются.
-API истории нет: просмотр выполняется SQLite-клиентом.
+[Руководство](user-guide.md) · [Проверка базы](#проверка-записи) · [События аудита](#события-и-причинность) ·
+[SQL для аудита](#примеры-просмотра) · [Схема таблиц](architecture.md#схема-версии-3) ·
+[Гарантии записи](architecture.md#очередь-транзакции-и-гарантии)
+
+Recorder записывает результаты опроса и производные сигналы независимо от клиентских подписок.
+Разовые `get` и `set` сами по себе не создают строк измерений. Журнал управляющих операций
+связывает инициатора, запрос, допуск, вызов драйвера и результат на сервере. Он не подтверждает
+физическое состояние оборудования или доставку ответа клиенту. Чтения (`get`, `describe`,
+`ping`, подписки, `server_status`, `components types/list/outputs`) в аудит не попадают.
+Для просмотра истории используйте SQLite-клиент.
 
 ## Настройка
 
@@ -20,15 +25,56 @@ audit_queue_capacity = 1024  # отдельная очередь аудита; �
 Для записи только аудита задайте `enabled = false`,
 `audit_enabled = true`. Если оба флага false или секции нет, база не открывается.
 Если включён хотя бы один режим, непустой `path` обязателен. Относительный путь
-считается от рабочего каталога. Вместимости должны быть положительными.
+считается от рабочего каталога процесса. Родительский каталог должен существовать.
+В Windows используйте `/` или одинарные кавычки вокруг пути с `\`.
+Поле `enabled` обязательно при наличии секции. Обе очереди по умолчанию вмещают
+по 1024 записи. Нулевая ёмкость недопустима даже при отключённой записи.
 Горячая перезагрузка не поддерживается. Открытие, проверка схемы, миграция и создание
 сеанса происходят до открытия физических портов и запуска workers. Ошибка подготовки
 базы фатальна для запуска. Оба режима используют один writer и один `sessions.id`.
 
+## Проверка записи
+
+1. Во время работы проверьте [состояние Recorder](server-status.md#sqlite-recorder).
+   При переполнении очереди опрос продолжается. При отказе SQLite сервер выводит
+   диагностику в stderr. Автоматического возобновления записи нет.
+2. Завершите сервер через `Ctrl+C` и дождитесь выхода. В `Recording summary`
+   проверьте `session_id`, `accepted_records`, `dropped_events`, `dropped_data_lost_events`,
+   `rejected_invalid_data` и `incomplete`. При включённом аудите проверьте также
+   `Audit summary` и `dropped_audit_events`. Даже при успешном закрытии сеанс
+   может содержать потери.
+3. В базе проверьте `ended_at_ns` и `recorder_incomplete`. Потери на порту отражены
+   отдельно в событиях `DataLost`. Точную позицию разрыва они не определяют.
+   После отказа SQLite наличие финальных счётчиков на диске не гарантируется.
+
+Откройте базу из `recording.path` любым SQLite-клиентом. Например, для [профиля печи](../examples/virtual-plant.toml)
+используйте `sqlite3` в рабочем каталоге сервера. CLI устанавливается отдельно.
+
+```powershell
+sqlite3 virtual-plant.sqlite3
+```
+
+```sql
+SELECT id, started_at_ns, ended_at_ns, recorder_incomplete,
+       recorder_dropped_events, recorder_dropped_data_lost_events
+FROM sessions ORDER BY id;
+SELECT session_id, port_id, global_key, local_source, value_type,
+       integer_value, real_value, boolean_value, read_error, completed_at_ns
+FROM measurements ORDER BY id DESC LIMIT 20;
+SELECT session_id, origin, event_type, details_json
+FROM events ORDER BY id DESC LIMIT 20;
+-- Последний накопленный снимок Recorder для каждого сеанса (не сумма снимков):
+SELECT session_id, json_extract(details_json, '$.dropped_events') AS overflow,
+       json_extract(details_json, '$.rejected_invalid_data') AS invalid_data
+FROM events WHERE id IN (
+    SELECT max(id) FROM events WHERE event_type = 'RecorderDataLost' GROUP BY session_id
+);
+```
+
 ## Идентификаторы и источники
 
 Ключ операции — `(session_id, operation_id)`. `operation_id` — возрастающий u64,
-сохраняемый как десятичный TEXT без потери точности. Он не равен `request_id`.
+сохраняемый как десятичный TEXT без потери точности. У `request_id` отдельная нумерация, совпадение чисел не связывает операции.
 Счётчик общий для всех источников данного Recorder. Перезапуск создаёт новый сеанс.
 Каждое событие повторяет неизменный `context_json`, поэтому потеря первого события
 не лишает остальные сведений об инициаторе и запросе.
@@ -38,8 +84,8 @@ audit_queue_capacity = 1024  # отдельная очередь аудита; �
   аутентификации нет. При некорректном идентификаторе `request_id` может быть null.
   Ошибочный разбираемый JSON также сохраняется целиком в `invalid_frame`.
   Неразбираемый JSON и ошибки framing не классифицируются как операции управления.
-* `controller`: `component`, `incarnation`, запрос с глобальным ключом и численной
-  proposal PID. `requested.details.value` — фактическое типизированное значение
+* `controller`: `component`, `incarnation`, запрос с глобальным ключом и числовым
+  предложением PID. `requested.details.value` — фактическое типизированное значение
   после преобразования, например integer percent, переданное маршрутизатору.
 * `internal`: создание/настройка компонентов из TOML, вызовы `DeviceService::manage`
   и автоматические переходы контроллеров в Fault, включая shutdown. У перехода
@@ -106,19 +152,10 @@ operation_id=17 sequence=4 completed {"status":"ok"}
 Поля Recorder для режимов записи в `sessions`: `audit_enabled`, `measurements_enabled`, `audit_incomplete`
 (INTEGER), `audit_dropped_events` (десятичный TEXT u64).
 
-```sql
-CREATE TABLE audit_events (
- id INTEGER PRIMARY KEY,
- session_id INTEGER NOT NULL REFERENCES sessions(id),
- operation_id TEXT NOT NULL,
- sequence INTEGER NOT NULL,
- registered_at_ns INTEGER NOT NULL,
- kind TEXT NOT NULL,
- context_json TEXT NOT NULL,
- details_json TEXT NOT NULL,
- UNIQUE(session_id, operation_id, sequence)
-) STRICT;
-```
+В [таблице audit_events](../src/recorder/schema-v3.sql) одна операция определяется
+парой `session_id` и `operation_id`. Порядок событий внутри неё задаёт `sequence`.
+Время регистрации хранится в `registered_at_ns`, вид события в `kind`, контекст
+и сведения о результате в `context_json` и `details_json`.
 
 `record_order` упорядочивает измерения и события агрегатора.
 Аудит связан с ними общим session_id; глобальный порядок между очередями не задан.
@@ -227,4 +264,4 @@ FROM audit_events WHERE kind='applied' ORDER BY id;
 `src/recorder/tests.rs`: независимые ограниченные очереди, потери, drain, миграции.
 `tests/startup/recording.rs`: четыре комбинации флагов, ошибка открытия до оборудования.
 Эти тесты выполняются без оборудования. Команды для Windows и Linux с обязательным абсолютным
-`CARGO_TARGET_DIR` приведены в [руководстве по проверкам](user-guide.md#автоматические-проверки).
+`CARGO_TARGET_DIR` приведены в [руководстве по проверкам](architecture.md#автоматические-проверки).

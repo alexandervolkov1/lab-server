@@ -1,90 +1,41 @@
 # lab-server
 
 Локальный сервер измерений, обработки сигналов и управления лабораторными приборами.
-Клиенты подключаются по TCP или WebSocket. Графики, Steel REPL и сценарии остаются на стороне lab-plot.
-Сервер принимает команды сценариев как обычные TCP-запросы.
+Сервер опрашивает приборы, выполняет EMA и PID и по выбору записывает измерения и аудит в SQLite.
+Графики, REPL и сценарии Steel доступны в [lab-plot](https://github.com/alexandervolkov1/lab-plot). [Справочник Steel](https://github.com/alexandervolkov1/lab-plot/blob/main/docs/steel-api.md)
 
-- Физические приборы Arduino и МЕТАКОН 513/523/533, предварительные драйверы РРГ-12
-  и Erstevak MTM9D-KF25, виртуальный ThermalPlant.
-- Каталог сигналов, чтение, запись, подписки и диагностика состояния.
-- Компоненты EMA и PID, привязка контроллера к выходу и горячая настройка параметров
-  с политикой `live` в Auto.
-- Внешний TOML эксперимента с явной командой Save, необязательная запись измерений и аудита в SQLite.
+## Быстрый запуск без оборудования
 
-## Быстрый запуск (Windows и Linux)
-
-Установите инструменты [сборки для вашей ОС](docs/user-guide.md#сборка-и-запуск).
-Из корня репозитория запустите сервер с виртуальной печью:
+1. Установите [инструменты сборки](docs/user-guide.md#сборка-и-запуск) для Windows или Linux.
+2. Из корня lab-server запустите виртуальную печь в PowerShell или Bash.
 
 ~~~sh
 cargo run --locked --release -- --config examples/virtual-plant.toml
 ~~~
 
-TCP слушает `127.0.0.1:7240`, WebSocket — `127.0.0.1:7241`. ThermalPlant предоставляет три
-температуры и мощность. EMA запускается в Running, PID в Shadow, выход остаётся в Manual.
-Измерения и аудит сохраняются в `virtual-plant.sqlite3` в рабочем каталоге.
-[Проверка соединений и получение измерений](docs/user-guide.md#подключение-и-команды).
-Для Save используйте копию [профиля с внешним TOML](examples/virtual-plant-external.toml)
-вместе с каталогом `experiments`.
+3. Оставьте сервер запущенным. Во втором терминале [получите измерение по TCP](docs/user-guide.md#подключение-и-команды)
+   или откройте [пример WebSocket](docs/protocol.md#websocket). Ожидается событие `measurement`
+   с ключом `furnace1/sample_temperature` и единицей `degC`.
+4. Завершите сервер через `Ctrl+C` и дождитесь выхода. База `virtual-plant.sqlite3` остаётся
+   в рабочем каталоге.
 
-## Arduino с EMA и PID
+[Профиль печи](examples/virtual-plant.toml) слушает `127.0.0.1:7240` (TCP) и `127.0.0.1:7241` (WS).
+PID начинает в Shadow, выход остаётся в Manual. Сервер не записывает безопасную мощность
+при отключении клиента или остановке.
 
-Скопируйте [конфигурацию Arduino](examples/arduino.toml) в `arduino.local.toml` в корне проекта.
-В копии настройте имя [последовательного порта](docs/user-guide.md#последовательные-порты) и UART.
-Команда запуска одинакова для PowerShell и Bash:
+## Пользователю
 
-~~~sh
-cargo run --locked --release -- --config arduino.local.toml
-~~~
+| Задача | Справочник |
+| --- | --- |
+| Выбрать профиль, задать порт и опрос | [Руководство и TOML](docs/user-guide.md) · [Linux и USB в WSL2](docs/user-guide.md#последовательные-порты) |
+| Подключить прибор | [Arduino](docs/user-guide.md#подключение-arduino) · [МЕТАКОН](docs/metakon-driver.md) · [Проверка МЕТАКОН](docs/metakon-hardware-test.md) · [РРГ-12](docs/rrg12-driver.md) · [Erstevak и общая шина](docs/erstevak-driver.md) |
+| Получить данные из своего клиента | [Протокол v1](docs/protocol.md) · [Команды](docs/protocol.md#команды) · [Ошибки](docs/protocol.md#ошибки-и-ограничения) |
+| Настроить EMA, PID и Save | [Пример с ревизиями](docs/user-guide.md#компоненты-и-ревизии) · [API компонентов](docs/processing-api.md) |
+| Выяснить причину сбоя, проверить запись | [Диагностика](docs/server-status.md) · [Измерения в SQLite](docs/audit.md#проверка-записи) · [Журнал операций](docs/audit.md) |
 
-Под Windows доступны также `.\start-arduino.ps1 -Config arduino.local.toml` и
-`start-arduino.cmd -Config arduino.local.toml` (для CMD нужен PowerShell 7, `pwsh`).
-Без аргументов они используют исходный профиль с `COM3`.
+## Разработчику
 
-В профиле TCP слушает `127.0.0.1:7240`, измерения и аудит записываются в `arduino.sqlite3`
-в текущем рабочем каталоге. При запуске через Windows-скрипт это корень lab-server.
-
-Из корня lab-plot запустите клиент.
-
-~~~powershell
-cargo run --locked --release -- --preload-script scripts/arduino-experiment.scm
-~~~
-
-В REPL выполните `(initialize!)`, проверьте показания, затем явно включите
-**Auto mode** и нажмите **Start experiment**. Эксперимент использует четыре
-модуля lab-plot. `config.scm` задаёт адрес и ключи, `common.scm` обслуживает
-подключение и подписки, `model.scm` предоставляет явные операции Designer,
-а `interface.scm` создаёт графики и Controls.
-
-## Другие физические приборы
-
-Для МЕТАКОН используйте [шаблон чтения](examples/metakon-readonly.toml).
-Укажите фактический последовательный порт, скорость, адрес и канал. Автоматические тесты драйвера
-используют эмулятор. Подключение и поведение прибора проверяются отдельно.
-[Инструкция проверки на физическом приборе](docs/metakon-hardware-test.md).
-
-Для трёх МЕТАКОН и РРГ-12 есть [шаблон общей RS-485 для чтения](examples/rs485-readonly.toml)
-с `bus_silence_ms = 20` на физическом порту. Фактические настройки и совместимость устройств
-нужно подтвердить до подключения. РРГ-12 читает регистры по Modbus RTU. Erstevak читает давление
-в mbar по Thyracont V1, поддержку которого нужно сверить с ревизией MTM9D-KF25.
-[РРГ-12](docs/rrg12-driver.md) · [Erstevak и проверка общей шины](docs/erstevak-driver.md)
-
-## Автоматические проверки
-
-Команды для Windows и Linux приведены в [разделе проверок](docs/user-guide.md#автоматические-проверки).
-
-## Документация
-
-- [Краткое руководство пользователя](docs/user-guide.md)
-- [TCP и WebSocket](docs/protocol.md) · [API компонентов](docs/processing-api.md)
-- [Архитектура и SQLite](docs/architecture.md) · [Архитектура Processing](docs/processing-architecture.md)
-- [Диагностика](docs/server-status.md) · [Аудит](docs/audit.md) · [Драйвер МЕТАКОН](docs/metakon-driver.md)
-
-## Ограничения
-
-TCP и WebSocket доступны только через loopback, клиентской авторизации нет.
-Последовательные порты не переподключаются автоматически. ACK подтверждает результат команды по протоколу прибора.
-Фактическое состояние проверяйте отдельно, а `outcome_unknown` не повторяйте автоматически.
-
-Завершайте сервер через `Ctrl+C` и дождитесь выхода процесса. Автоматической записи безопасной
-мощности при остановке нет. После запуска сохранённого эксперимента PID снова в Shadow.
+- [Архитектура и границы сервисов](ARCHITECTURE.md) · [Запуск, порты и SQLite](docs/architecture.md) · [Сессия TCP/WS](docs/architecture.md#общее-ядро-сессии)
+- [Ядро обработки](docs/processing-architecture.md) · [Разрешения на запись](docs/managed-ports.md)
+- [Добавление драйвера, модели, фильтра и контроллера](docs/extensions.md) · [Автоматические проверки](docs/architecture.md#автоматические-проверки)
+- [Границы стендовых проверок](ROADMAP.md) · [Правила разработки](AGENTS.md)

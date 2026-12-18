@@ -1,10 +1,13 @@
 # lab-server architecture
 
+[Developer index](README.md#разработчику) · [Data flow](docs/architecture.md#путь-команды-и-наблюдения) ·
+[Extension examples](docs/extensions.md) · [Test setup](docs/architecture.md#автоматические-проверки)
+
 ## Service boundary
 
 lab-server is the local instrument runtime. It owns device I/O, measurement polling and
 subscriptions, signal processing, control arbitration, experiment persistence, and optional SQLite
-recording. lab-plot owns plots, the Steel REPL, and scripts. Scripts use ordinary TCP requests.
+recording. lab-plot owns plots, the Steel REPL, and scripts. Scripts use the same TCP or WebSocket session as the client.
 [User guide](docs/user-guide.md)
 
 ## Ports, devices, and transactions

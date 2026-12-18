@@ -1,6 +1,9 @@
 # Managed и Standalone PortWorker
 
-Режим фиксируется при создании worker и не имеет setter. Обычный TOML startup
+[Разработчику](../README.md#разработчику) · [PortWorker](architecture.md#portworker) ·
+[Управление выходами](processing-api.md#управление-выходами)
+
+Режим фиксируется при создании worker. Обычный TOML startup
 использует только Managed: после подготовки каталогов создаётся одна `Arc<Authority>`
 со всеми writable global keys, включая каталоги недоступных портов. Та же Authority
 передаётся всем worker и CommandRouter.
@@ -41,7 +44,7 @@ Permit содержит неизменяемые issuer identity и множес
 Эта граница также атомарно проверяет deadline, поколения владельца и источников,
 source_alive и in-flight. Identity/scope неизменяемы, поэтому между их проверкой и
 try_start их нельзя подменить. Отзыв до начала отменяет команду. Начатый I/O удерживает
-выход до завершения; таймаут остаётся outcome_unknown, поздний ответ не снимает латч
+выход до завершения; таймаут остаётся outcome_unknown, поздний ответ не снимает блокировку
 Auto и не вызывает повтор записи. I/O выполняет worker, владеющий портом.
 
 В исчерпывающем `match` по публичному `CommandError` учитывайте `Unauthorized`.
