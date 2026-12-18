@@ -226,10 +226,5 @@ FROM audit_events WHERE kind='applied' ORDER BY id;
 `tests/websocket.rs`: реальные TCP/WS соединения с различными connection_id.
 `src/recorder/tests.rs`: независимые ограниченные очереди, потери, drain, миграции.
 `tests/startup/recording.rs`: четыре комбинации флагов, ошибка открытия до оборудования.
-Эти тесты выполняются без оборудования. Для общего набора тестов укажите
-каталог сборки из корня репозитория.
-
-```powershell
-$env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path 'target'
-cargo test
-```
+Эти тесты выполняются без оборудования. Команды для Windows и Linux с обязательным абсолютным
+`CARGO_TARGET_DIR` приведены в [руководстве по проверкам](user-guide.md#автоматические-проверки).

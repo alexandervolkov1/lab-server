@@ -2,6 +2,12 @@
 
 ## Implemented and covered by automated tests
 
+- Windows and Linux (Arch in WSL2) build and run with the same configuration schema and protocol.
+  Debug and release tests, TCP/WS measurements from the virtual plant, SQLite recording and Save
+  passed on both platforms. A Linux pseudo-terminal test exercises the real serial opener with an
+  Arduino emulator; Windows serial I/O was checked with a com0com pair. Physical USB and RS-485
+  behavior still requires bench checks. [Build and launch](docs/user-guide.md#сборка-и-запуск)
+  · [Serial ports and WSL2](docs/user-guide.md#последовательные-порты)
 - Processing supports descriptor-defined live parameter updates in Auto. TCP and WebSocket expose
   the policies and share the same atomic configuration path. Automated checks cover state
   preservation, pending writes, and Save and reload after hot configuration.

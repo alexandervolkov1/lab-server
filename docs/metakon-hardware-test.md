@@ -7,7 +7,7 @@
 
 Уточнить и записать модель/версию (513, 523 или 533), наличие интерфейса RS-485,
 распайку и полярность адаптера, питание/изоляцию и безопасное состояние установки.
-Выбрать фактический COM-порт вручную; закрыть другие программы, использующие эту линию.
+Выбрать фактический [последовательный порт](user-guide.md#последовательные-порты) вручную; закрыть другие программы, использующие эту линию.
 Проверить сетевой адрес и существующий канал: номера начинаются с 0.
 Уточнить датчик, единицы, положение десятичной точки и коэффициент перевода сырых отсчётов.
 Не менять режим регулирования или выходы ради проверки чтения.
@@ -33,16 +33,25 @@
 `write_enabled = false`. Интервал ACK → readback можно проверять только при отдельно
 согласованной проверке записи.
 
-## Запуск в PowerShell
+## Запуск
 
 Из корня репозитория создать локальную копию шаблона вне Git и настроить её:
 
 ```powershell
 Copy-Item examples/metakon-readonly.toml "$env:TEMP/metakon-readonly.local.toml"
 notepad "$env:TEMP/metakon-readonly.local.toml"
-# Заменить REPLACE_WITH_ACTUAL_COM_PORT, проверить address/channel/baud/scale/unit.
+# Заменить REPLACE_WITH_ACTUAL_PORT, проверить address/channel/baud/scale/unit.
 # Оставить write_enabled=false и recording.enabled=false.
-cargo run --release -- --config "$env:TEMP/metakon-readonly.local.toml"
+cargo run --locked --release -- --config "$env:TEMP/metakon-readonly.local.toml"
+```
+
+Под Linux:
+
+```bash
+cp examples/metakon-readonly.toml /tmp/metakon-readonly.local.toml
+# В редакторе заменить REPLACE_WITH_ACTUAL_PORT на путь /dev/... и сверить параметры.
+# Оставить write_enabled=false и recording.enabled=false.
+cargo run --locked --release -- --config /tmp/metakon-readonly.local.toml
 ```
 
 Сохранить stdout/stderr. Отсутствие ошибки запуска TCP не доказывает доступность прибора:
@@ -53,7 +62,9 @@ cargo run --release -- --config "$env:TEMP/metakon-readonly.local.toml"
 
 ## TCP: hello, каталог, get и подписка
 
-Во втором PowerShell открыть одно соединение; команда завершается LF:
+Во втором PowerShell (на Linux можно использовать `pwsh`, если установлен) открыть одно соединение;
+команда завершается LF. Запросы также можно отправлять из любого NDJSON-клиента, например
+адаптировав [пример на Python](user-guide.md#подключение-и-команды).
 
 ```powershell
 $client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', 7240)
@@ -104,7 +115,7 @@ $client.Close()
 `observation_data_lost` — потеря измерений сервера, а не нормальное закрытие подписки;
 сохранить сообщение и журнал, переподключение клиента не восстанавливает потерянные данные.
 
-В серверном окне нажать Ctrl+C, дождаться выхода процесса и освобождения COM/TCP.
+В серверном окне нажать Ctrl+C, дождаться выхода процесса и освобождения последовательного порта и TCP.
 В шаблоне запись в SQLite выключена. Если Recorder включён, дождаться завершения
 записи очереди в SQLite.
 

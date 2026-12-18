@@ -5,16 +5,47 @@ lab-server принимает измерения от приборов, выпо
 
 ## Сборка и запуск
 
-Нужен Rust с Cargo и поддержкой редакции 2024. Под Windows используйте Rust toolchain и соответствующие инструменты сборки.
-Соберите сервер и запустите виртуальный эксперимент из корня репозитория.
+Нужны актуальный стабильный Rust с Cargo, Git (для зависимости `thermal-plant-model` по фиксированной
+ревизии) и компилятор C для встроенной SQLite. Установка Rust через [rustup](https://rustup.rs/).
 
-~~~powershell
-cargo build --release
-cargo run --release -- --config examples/virtual-plant-external.toml
+**Windows.** Для toolchain MSVC установите Visual Studio Build Tools с компонентами C++ и Windows SDK.
+
+**Linux.** Помимо компилятора C нужен `pkg-config` и библиотека libudev с файлами разработки для
+`serialport`. Например, в Arch Linux (в том числе WSL2):
+
+~~~bash
+sudo pacman -Syu --needed base-devel git rustup systemd-libs
+rustup default stable
 ~~~
 
+При входе под root в Arch WSL команду `pacman` выполняйте без `sudo`. Если в свежем образе
+Arch отсутствует связка ключей pacman, сначала инициализируйте её командами
+`pacman-key --init` и `pacman-key --populate archlinux` от root. На Debian/Ubuntu
+соответствующие системные пакеты — `build-essential`, `git`, `pkg-config`, `libudev-dev`.
+SQLite собирается из исходников, установка её системной библиотеки для сборки не требуется.
+
+При сборке из общего каталога Windows в WSL2 сначала задайте `CARGO_TARGET_DIR` на файловой
+системе Linux по [инструкции для Bash](#автоматические-проверки).
+
+Из корня репозитория в PowerShell или Bash:
+
+~~~sh
+cargo build --locked
+cargo build --locked --release
+cargo run --locked --release -- --config examples/virtual-plant.toml
+~~~
+
+Для запуска уже собранного сервера используйте `.\target\release\lab-server.exe --config examples/virtual-plant.toml`
+под Windows или `./target/release/lab-server --config examples/virtual-plant.toml` под Linux, если
+не переопределён каталог Cargo. Для debug замените `release` на `debug` в пути.
+При стандартном автоматическом монтировании WSL2 диск Windows D: доступен в `/mnt/d`.
+Для рабочей базы SQLite рекомендуется файловая система Linux. При общем репозитории укажите
+абсолютный путь базы в локальной копии TOML. Git нормализует окончания строк через
+`.gitattributes`; для файлов CMD предусмотрен CRLF.
+
 Аргумент `--config` обязателен. Путь с пробелами заключайте в кавычки.
-Сервер печатает фактические адреса TCP и WebSocket при запуске.
+Сервер печатает фактические адреса TCP и включённого WebSocket при запуске. В указанном виртуальном
+профиле это порты 7240/7241; после запуска можно [получить измерения](#подключение-и-команды).
 
 | Конфигурация | Назначение |
 | --- | --- |
@@ -44,8 +75,8 @@ cargo run --release -- --config examples/virtual-plant-external.toml
 дополнительную паузу. Настройки UART общие для всех приборов на этом порту.
 [Границы программной проверки RS-485](erstevak-driver.md#совместная-rs-485)
 
-- **Arduino.** Проверьте фактический COM-порт и параметры линии. Шаблон использует 57600 бод и пустые `options`.
-- **МЕТАКОН.** Проверьте COM-порт, скорость, адрес, канал с отсчётом от нуля, масштаб и единицы.
+- **Arduino.** Проверьте имя последовательного порта и параметры линии. Шаблон использует 57600 бод и пустые `options`.
+- **МЕТАКОН.** Проверьте последовательный порт, скорость, адрес, канал с отсчётом от нуля, масштаб и единицы.
   Оставьте `write_enabled = false` для проверки чтения. Автоматические тесты используют
   эмулятор. Подключение и поведение прибора требуют отдельной проверки.
   [Инструкция проверки на физическом приборе](metakon-hardware-test.md).
@@ -61,7 +92,7 @@ cargo run --release -- --config examples/virtual-plant-external.toml
   Начальная мощность модели — 0%.
 
 Ошибка конфигурации прерывает запуск. При недоступном физическом порте сервер может запуститься,
-сохранив прибор в каталоге. Автоматического переподключения COM-портов нет. Устраните причину и явно перезапустите сервер.
+сохранив прибор в каталоге. Автоматического переподключения последовательных портов нет. Устраните причину и явно перезапустите сервер.
 
 Граф Processing можно объявить в `[[processing.components]]` либо вынести в отдельный файл.
 
@@ -76,6 +107,57 @@ file = "experiments/thermal-loop.toml"
 Сочетание `file` и встроенных компонентов отклоняется. Для эксперимента, который вы будете сохранять,
 скопируйте основной TOML вместе с подкаталогом `experiments` в рабочий каталог опыта.
 
+## Последовательные порты
+
+Формат TOML общий для обеих ОС. Замените `name` в `[[ports]]` на имя порта своей системы,
+а остальные параметры сверяйте с прибором. Например, `name = "COM3"` под Windows или
+`name = "/dev/ttyACM0"` под Linux. Несколько приборов на одной линии должны ссылаться на один `id`
+порта. Не задавайте один физический порт под разными именами или символьными ссылками.
+
+Под Linux USB-UART/RS-485 обычно появляется как `/dev/ttyUSB0`, Arduino с CDC ACM — как
+`/dev/ttyACM0`, встроенный UART — как `/dev/ttyS0`. Найдите своё устройство:
+
+~~~bash
+ls -l /dev/ttyUSB* /dev/ttyACM* /dev/ttyS* /dev/serial/by-id/ 2>/dev/null
+id
+~~~
+
+Если есть ссылка `/dev/serial/by-id/...`, её можно использовать в `name` для стабильного выбора
+устройства при изменении номера tty. Проверьте владельца, группу и права конкретного файла `/dev`.
+В Arch типичная группа последовательных портов — `uucp`, в Debian/Ubuntu — `dialout`.
+Добавьте своего обычного пользователя в фактическую группу устройства, например в Arch:
+
+~~~bash
+sudo usermod -aG uucp "$USER"
+~~~
+
+После изменения группы войдите в систему заново и проверьте `id`. Закройте другие программы,
+использующие порт. После запуска проверьте `server_status` и stderr, а затем получение измерений.
+Состояние `available` означает, что worker работает, и само по себе не подтверждает связь с прибором.
+
+### USB в WSL2
+
+Порт `COM3` из Windows не является Linux-портом WSL2. Для USB-прибора или USB-адаптера
+используйте [usbipd-win](https://learn.microsoft.com/windows/wsl/connect-usb) версии 5 или новее.
+Откройте сеанс WSL2, установите usbipd-win на Windows и найдите BUSID нужного устройства:
+
+~~~powershell
+usbipd list
+# Пример BUSID 4-4. Следующая команда требует прав администратора.
+usbipd bind --busid 4-4
+# Можно выполнить из обычного PowerShell, пока WSL2 запущен.
+usbipd attach --wsl --busid 4-4
+~~~
+
+В WSL2 проверьте `lsusb` (в Arch пакет `usbutils`) и появление Linux-порта по командам выше.
+Потребуются поддерживаемый ядром драйвер USB-UART и доступ к файлу устройства. Если USB виден,
+а tty отсутствует, проверьте `dmesg` и поддержку конкретного адаптера ядром WSL2.
+Во время подключения через USB/IP устройство недоступно Windows. После завершения работы
+сервера освободите устройство в PowerShell (`usbipd detach --busid 4-4`).
+После отключения USB или остановки WSL потребуется повторное подключение. Запускайте сервер и клиент
+в одной ОС для проверки loopback-соединения. Обмен с физическим USB-устройством через WSL2
+остаётся стендовой проверкой.
+
 ## Подключение и команды
 
 TCP использует UTF-8 NDJSON. Отправляйте один JSON-объект на строку с LF, допускается CRLF.
@@ -85,75 +167,59 @@ TCP использует UTF-8 NDJSON. Отправляйте один JSON-об
 Оба транспорта слушают только числовые loopback-адреса и работают без клиентской авторизации и TLS.
 Если клиент передаёт `Origin`, он должен совпасть с записью `allowed_origins`. `Origin` не удостоверяет клиента.
 
-Команды PowerShell отправляют `hello` по TCP и печатают ответ.
+С запущенным `examples/virtual-plant.toml` откройте второй терминал. Следующий небольшой
+скрипт Python 3 (стандартная библиотека) одинаков для Windows и Linux. Сохраните его как
+`check_measurement.py` и запустите `python check_measurement.py` (`python3` при необходимости).
+Он отправляет `hello`, оформляет подписку и получает первое новое измерение.
 
-~~~powershell
-$client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', 7240)
-try {
-    $stream = $client.GetStream()
-    $stream.ReadTimeout = 5000
-    $request = [System.Text.Encoding]::UTF8.GetBytes('{"id":1,"op":"hello"}' + [char]10)
-    $stream.Write($request, 0, $request.Length)
-    $reader = [System.IO.StreamReader]::new($stream)
-    $reader.ReadLine()
-} finally {
-    $client.Dispose()
-}
+~~~python
+import json
+import socket
+
+with socket.create_connection(("127.0.0.1", 7240), timeout=5) as conn:
+    with conn.makefile("r", encoding="utf-8") as reader:
+        for request in (
+            {"id": 1, "op": "hello"},
+            {"id": 2, "op": "subscribe", "keys": ["furnace1/sample_temperature"]},
+        ):
+            conn.sendall((json.dumps(request) + "\n").encode("utf-8"))
+            reply = json.loads(reader.readline())
+            assert reply["id"] == request["id"] and reply["status"] == "ok", reply
+            print(reply)
+        sample = json.loads(reader.readline())
+        assert sample["event"] == "measurement" and sample["status"] == "ok", sample
+        assert sample["key"] == "furnace1/sample_temperature", sample
+        print(sample)
 ~~~
+
+Для аналогичной проверки WebSocket используйте [пример клиента](protocol.md#websocket).
 
 Каждый запрос содержит `op` и положительный целый `id` в диапазоне `u64`. ID строго растут в рамках соединения.
 Сопоставляйте ответы по `id`. События подписок приходят отдельно без `id`.
 
-| Операция | Пример запроса и результат |
-| --- | --- |
-| `hello` | `{"id":1,"op":"hello"}` → `protocol = "lab-server"`, `version = 1` |
-| `ping` | `{"id":2,"op":"ping"}` → ACK |
-| `describe` | `{"id":3,"op":"describe"}` → массивы `parameters` и `actions` |
-| `server_status` | `{"id":4,"op":"server_status"}` → `data` со статусом портов, приборов, Processing и Recorder |
-| `get` | `{"id":5,"op":"get","key":"furnace1/sample_temperature"}` → значение или `no_data` |
-| `set` | `{"id":6,"op":"set","key":"furnace1/power","value":20}` → ACK для разрешённой записи |
-| `subscribe` | `{"id":7,"op":"subscribe","keys":["furnace1/sample_temperature"]}` → полный набор подписанных ключей |
-| `unsubscribe` | `{"id":8,"op":"unsubscribe","keys":["furnace1/sample_temperature"]}` → оставшиеся ключи |
-| `invoke_action` | `{"id":9,"op":"invoke_action","key":"furnace1/apply"}` → действие Arduino, если оно доступно в `describe` |
+Получите каталог параметров и действий через `describe`, состояние сервера через `server_status`.
+Список операций с форматами запросов и результатов приведён в [протоколе v1](protocol.md#команды).
 
 `get` периодического сигнала читает кеш. Для сигнала без опроса сервер запрашивает прибор.
 На подписку доступны опрашиваемые сигналы и опубликованные выходы Processing. После ACK поступают новые
 наблюдения. `completed_at_unix_ms` — время завершения измерения, в миллисекундах Unix.
 
-~~~json
-{"id":5,"status":"ok","key":"furnace1/sample_temperature","value":20.0,"unit":"degC","completed_at_unix_ms":1700000000000}
-{"event":"measurement","status":"ok","key":"furnace1/sample_temperature","value":20.1,"unit":"degC","completed_at_unix_ms":1700000001000}
-~~~
-
-Перед записью сверьте `writable`, `type`, `min` и `max` через `describe`. Для `integer` нужен целочисленный
-литерал, для `float` — дробный или экспоненциальный, для `boolean` — `true` или `false`.
-ACK `{"id":6,"status":"ok"}` подтверждает успешное завершение транзакции по контракту драйвера.
+Перед записью сверьте `writable`, `type`, `min` и `max` через `describe` и соблюдайте
+[правила передачи значений](protocol.md#каталог-и-значения). ACK подтверждает успешное
+завершение транзакции по контракту драйвера.
 Физический эффект отдельно проверяет оператор. Используйте `invoke_action` только для действий из каталога,
 с учётом последствий для прибора. [Полный протокол](protocol.md) · [Диагностика](server-status.md)
 
 ## Компоненты и ревизии
 
-Для всех операций передавайте `op = "components"` и объект `command` с полем `action`.
-
-| `action` | Поля `command` и результат |
-| --- | --- |
-| `types` | Схемы типов, входов, выходов и параметров по умолчанию |
-| `list` | Необязательные `offset` и `limit` (1–64). Текущая `revision`, `instances` и `next_offset` |
-| `create` | Полная `configuration` и `expected_revision` |
-| `configure` | Полная новая `configuration` и `expected_revision`. Пропущенные параметры получают значения по умолчанию |
-| `parameter_set` | `name`, `parameter`, `value` и необязательная `expected_revision`. Меняет один параметр |
-| `delete` | `name`, `expected_revision` и необязательное `cascade`. Каскад удаляет зависимые компоненты |
-| `bind` | `name`, `target`, `command_timeout_ms` (1–10000) и `expected_revision`. Контроллер должен быть в Shadow |
-| `state` | `name`, `state` (`shadow`, `stopped` или `auto`) и `expected_revision` |
-| `outputs` | Режим и владелец доступных для записи выходов, `in_flight` и `outcome_unknown` |
-| `save` | Сохраняет внешний TOML. В `data` возвращается ревизия снимка |
-
-В `configuration` обязательны `name`, `type_id`, `inputs` и `max_age_ms`, `parameters` можно опустить.
+Для управления графом передавайте `op = "components"` и объект `command` с полем `action`.
+Операции и поля конфигурации описаны в [API компонентов](processing-api.md).
 Успешная мутация возвращает снимок с новой `revision`. Используйте её для следующего
 `expected_revision`. Если клиент получил `revision_conflict` или ревизии страниц различаются,
 перечитайте `list` и проверьте, применима ли правка. Save использует текущую ревизию без её увеличения.
 
-Свежий внешний ThermalPlant из примера начинает с `revision = 3`. После запуска запросы можно отправить в таком порядке.
+Запустите сервер с локальной копией `examples/virtual-plant-external.toml` и каталога `experiments`.
+Свежий граф начинает с `revision = 3`. После запуска запросы можно отправить в таком порядке.
 
 ~~~json
 {"id":10,"op":"components","command":{"action":"list"}}
@@ -214,3 +280,37 @@ Shadow, освобождение выхода и остановка сервер
 Сервер не выполняет автоматическую запись безопасной мощности. Нажмите `Ctrl+C` в консоли
 и дождитесь выхода процесса и закрытия SQLite. При включённой записи проверьте итог и признак
 `incomplete`. При следующем запуске PID создаётся в Shadow, выход остаётся Manual.
+
+## Автоматические проверки
+
+Установите `rustup component add rustfmt clippy`. Тесты SQLite используют абсолютный каталог
+сборки, который нужно задать перед запуском. Из корня репозитория выполните в PowerShell:
+
+~~~powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location).Path 'target'
+$env:RUST_TEST_THREADS = '2'
+~~~
+
+В Bash используйте каталог на файловой системе Linux, в том числе при работе с исходниками в `/mnt/d`:
+
+~~~bash
+export CARGO_TARGET_DIR="$HOME/.cache/lab-server/target"
+export RUST_TEST_THREADS=2
+~~~
+
+Далее на обеих платформах:
+
+~~~sh
+cargo fmt --check
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo test --locked --release
+git diff --check
+~~~
+
+Тесты используют имитацию I/O, виртуальные модели и реальные локальные сокеты. В Linux
+отдельный тест открывает псевдотерминал (`/dev/pts/...`) через штатный `serialport`, проверяет
+обмен с эмулятором Arduino через TCP и повторное открытие порта после остановки сервера.
+Тесту нужен доступ к `/dev/ptmx` и `/dev/pts`, права root не требуются. Проверку физической линии,
+приборов и USB/IP выполняйте отдельно.

@@ -1,5 +1,5 @@
 # Three METAKON 5X3 and one RRG-12 on a shared RS-485 port, read-only.
-# Confirm physical compatibility and replace the COM name, addresses and
+# Confirm physical compatibility and replace the serial port name (COMx or /dev/...), addresses and
 # METAKON channels/scales with the settings of the actual instruments.
 [tcp]
 bind = "127.0.0.1:7240"
@@ -9,7 +9,7 @@ enabled = false
 
 [[ports]]
 id = "rs485"
-name = "REPLACE_WITH_ACTUAL_COM_PORT"
+name = "REPLACE_WITH_ACTUAL_PORT"
 # Candidate common format. The RRG-12 factory baud is 19200.
 baud = 9600
 data_bits = 8

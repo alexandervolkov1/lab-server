@@ -201,12 +201,29 @@ fn check_virtual_experiment(mut config: ServerConfig, setpoint: f64) {
     }
     assert_eq!(tcp.get(POWER), 0);
     assert_eq!(tcp.get(SAMPLE).as_f64(), Some(20.0));
-    assert_eq!(tcp.get(EMA).as_f64(), Some(20.0));
+    // EMA can accumulate floating-point roundoff even for a constant input.
+    // Scheduling changes the number and intervals of polls. Keep the same
+    // 1e-12 absolute tolerance as the deterministic processing tests.
+    let ema = tcp.get(EMA).as_f64().unwrap();
+    assert!((ema - 20.0).abs() < 1e-12, "EMA at equilibrium: {ema}");
+    let proportional = tcp.get("processing/loop/p").as_f64().unwrap();
+    let expected = 2.0 * (setpoint - 20.0); // Both example profiles use kp = 2.
+    assert!(
+        (proportional - expected).abs() < 1e-12,
+        "PID P: {proportional}"
+    );
     let proposal = tcp.get(PID).as_f64().unwrap();
     if setpoint > 20.0 {
-        assert!(proposal > 0.0, "expected a positive Shadow proposal");
+        assert!(
+            proposal > 0.0 && proposal <= 100.0,
+            "Shadow proposal: {proposal}"
+        );
     } else {
-        assert_eq!(proposal, 0.0);
+        // Preserve the exact lower output bound while allowing roundoff.
+        assert!(
+            (0.0..1e-12).contains(&proposal),
+            "PID at equilibrium: {proposal}"
+        );
     }
     assert_eq!(tcp.get(POWER), 0);
     assert_eq!(

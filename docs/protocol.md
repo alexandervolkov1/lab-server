@@ -23,18 +23,18 @@ TCP, NDJSON, UTF-8: одно JSON-сообщение на строку, заве
 ## Команды
 
 Обязательные для всех команд поля — `id` и `op`; дополнительные поля указаны в таблице.
-JSON-примеры запросов нужно отправлять с завершающим LF. Примеры ответов предполагают указанные ID.
+В TCP JSON-примеры запросов нужно отправлять с завершающим LF. Примеры ответов предполагают указанные ID.
 
 | `op` и назначение | Дополнительные обязательные поля | Пример запроса | Успешный ответ |
 | --- | --- | --- | --- |
 | `hello` — версия протокола | — | `{"id":1,"op":"hello"}` | `{"id":1,"status":"ok","protocol":"lab-server","version":1}` |
 | `describe` — каталог параметров и действий | — | `{"id":2,"op":"describe"}` | `id`, `status: "ok"`, массивы `parameters` и `actions` |
 | `ping` — проверка связи | — | `{"id":3,"op":"ping"}` | `{"id":3,"status":"ok"}` |
-| `server_status` — диагностика сервера | — | `{"id":10,"op":"server_status"}` | `id`, `status: "ok"`, объект `data` с `server`, `ports`, `devices`, `processing`, `recorder` |
 | `get` — получить значение | `key`: строка | `{"id":4,"op":"get","key":"furnace1/heater_temperature"}` | `id`, `status: "ok"`, `key`, `value`, `unit`, `completed_at_unix_ms` |
 | `set` — записать значение | `key`: строка, `value`: число или Boolean | `{"id":5,"op":"set","key":"furnace1/power","value":20}` | `{"id":5,"status":"ok"}` |
 | `subscribe` — добавить подписки | `keys`: массив строк; либо одиночный `key` | `{"id":6,"op":"subscribe","keys":["furnace1/heater_temperature"]}` | `{"id":6,"status":"ok","keys":["furnace1/heater_temperature"]}` при отсутствии других подписок |
 | `unsubscribe` — удалить подписки | `keys`: массив строк | `{"id":7,"op":"unsubscribe","keys":["furnace1/heater_temperature"]}` | `{"id":7,"status":"ok","keys":[]}` при удалении последней подписки |
+| `server_status` — диагностика сервера | — | `{"id":10,"op":"server_status"}` | `id`, `status: "ok"`, объект `data` с `server`, `ports`, `devices`, `processing`, `recorder` |
 | `invoke_action` — выполнить действие без аргументов | `key`: глобальное имя действия | `{"id":17,"op":"invoke_action","key":"furnace1/apply"}` | `{"id":17,"status":"ok"}` |
 
 ### Действия устройств
@@ -94,7 +94,7 @@ sensor.drift
 Так обходится особая целочисленная грамматика `room.capacity` в прошивке; `get` возвращает
 значение `f32`, точно расширенное до `f64`, поэтому видимое десятичное число может отличаться от заданного.
 
-Пример для режима `--config`, одинаковый для TCP и WebSocket. Отправляйте следующий запрос
+Пример для конфигурации с физической Arduino, одинаковый для TCP и WebSocket. Отправляйте следующий запрос
 после ответа на предыдущий; в TCP добавляйте LF, в WS используйте отдельный Text message:
 
 ```json
@@ -180,7 +180,8 @@ Boolean передаётся JSON-литералами `true` и `false`, без
 
 ### Подписки
 
-Подписки индивидуальны для каждого TCP/WS-соединения. Подписаться можно только на периодически опрашиваемые параметры.
+Подписки индивидуальны для каждого TCP/WS-соединения. Подписаться можно на периодически опрашиваемые
+параметры и опубликованные выходы Processing.
 Повторное `subscribe` идемпотентно: оно добавляет ключи к текущему набору, а не заменяет его.
 `subscribe` также принимает `{"id":8,"op":"subscribe","key":"furnace1/heater_temperature"}`; одновременно `key` и `keys` передавать нельзя.
 `unsubscribe` принимает только `keys`, без одиночного `key`. Пустой `keys: []` ничего не изменяет, в том числе не удаляет все подписки.
@@ -224,7 +225,7 @@ ACK (`status: "ok"`) для `subscribe` предшествует события�
 | Поля запроса | `invalid_id`, `unsupported_op`, `invalid_key`, `invalid_value`, `invalid_keys` — неверное или отсутствующее поле |
 | Уникальность ID | `duplicate_id` — повторный или меньший ID |
 | Параметр и запись | `unknown_key`; `Parameter is read-only`; `Value does not match parameter spec` |
-| Подписки | `not_subscribable` — нет периодического опроса; `too_many_subscriptions` — превышен лимит |
+| Подписки | `not_subscribable` — сигнал недоступен для подписки; `too_many_subscriptions` — превышен лимит |
 | Очереди | `too_many_pending` — лимит ожидающих запросов клиента; `runtime_busy` — очередь порта заполнена или на соединении уже ожидает Save; `runtime_unavailable` — порт недоступен или остановлен |
 | Остановка сервера | `server_stopping` — закрыт допуск `set`, `invoke_action` и изменений обработки |
 | Ожидание | `runtime_timeout`, `outcome_unknown` — различия для `set` и `invoke_action` описаны ниже |
@@ -283,13 +284,11 @@ Origin не является аутентификацией. Сервер не �
 для прямого подключения через интернет. Внешний защищённый прокси может предоставлять WSS;
 адаптер не требует специальных заголовков, доменов или настроек конкретного прокси.
 
-Проверка без оборудования, из корня репозитория:
-
-```powershell
-cargo run --release -- --config examples/websocket.toml
-```
-
-Этот пример содержит пустой каталог. В JavaScript-клиенте со страницы `http://localhost:3000`:
+Для проверки с измерениями запустите [виртуальную печь](user-guide.md#сборка-и-запуск).
+В конфигурации `examples/virtual-plant.toml` разрешён Origin `http://localhost:3000`.
+Например, запустите из корня репозитория во втором терминале Python 3
+(`python -m http.server 3000 --bind 127.0.0.1 --directory examples`), откройте в браузере
+`http://localhost:3000` и выполните в консоли разработчика:
 
 ```javascript
 const ws = new WebSocket('ws://127.0.0.1:7241/application/v1', 'lab-server.application.v1');
@@ -297,13 +296,14 @@ ws.onmessage = event => console.log(JSON.parse(event.data));
 ws.onopen = () => {
   ws.send(JSON.stringify({id: 1, op: 'hello'}));
   ws.send(JSON.stringify({id: 2, op: 'describe'}));
-  ws.send(JSON.stringify({id: 3, op: 'ping'}));
+  ws.send(JSON.stringify({id: 3, op: 'subscribe', keys: ['furnace1/sample_temperature']}));
 };
 // По окончании: ws.close(1000);
 ```
 
-Для приборов добавьте секцию `[websocket]` к своей TOML-конфигурации и используйте глобальные ключи
-из `describe`.
+После ACK подписки должны поступать измерения температуры. Закройте `ws` и остановите HTTP-сервер.
+Профиль [websocket.toml](../examples/websocket.toml) подходит для проверки подключения к пустому каталогу.
+Для других приборов добавьте секцию `[websocket]` к своей конфигурации и используйте ключи из `describe`.
 
 | Ресурс | Ограничение |
 |---|---|

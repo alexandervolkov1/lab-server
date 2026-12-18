@@ -1,4 +1,4 @@
-# Arduino with startup EMA and PID. Set the port name for your equipment.
+# Arduino with startup EMA and PID. Set the port name for your equipment (COMx or /dev/...).
 # EMA starts Running; PID starts Shadow. Binding keeps the output Manual.
 [tcp]
 bind = "127.0.0.1:7240"

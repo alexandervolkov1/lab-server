@@ -525,6 +525,84 @@ fn real_arduino_factory_uses_one_reset_delay_and_global_keys() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_serial_port_serves_arduino_over_a_pseudo_terminal() {
+    use lab_server::port_worker::StopReason;
+    use serialport::{SerialPort, TTYPort};
+
+    let (mut master, slave) = TTYPort::pair().unwrap();
+    master.set_timeout(WAIT).unwrap();
+    let mut config = config(1, &[("arduino", "arduino", 0)]);
+    config.ports[0].name = slave.name().unwrap();
+    drop(slave);
+
+    thread::scope(|scope| {
+        // Use the real serial opener and worker; only the instrument is emulated.
+        let running = Running::new(lab_server::startup::start(&config).unwrap());
+        let worker = running
+            .tcp
+            .registry()
+            .port("p0")
+            .unwrap()
+            .handle()
+            .unwrap()
+            .clone();
+        let emulator = scope.spawn(move || {
+            let mut master = BufReader::new(master);
+            let mut seed = 17;
+            let mut line = String::new();
+            loop {
+                match master.read_line(&mut line) {
+                    Ok(0) => break,
+                    // serialport reports a Linux PTY hangup when the slave closes.
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+                    result => result.unwrap(),
+                };
+                let parts: Vec<_> = line.split_whitespace().collect();
+                let reply = match parts.as_slice() {
+                    ["o", id, "get", _] => format!("@{id} ok 17\n"),
+                    ["d", id, "get", "seed"] => format!("@{id} ok {seed}\n"),
+                    ["d", id, "set", "seed", value] => {
+                        seed = value.parse::<u32>().unwrap();
+                        format!("@{id} ok\n")
+                    }
+                    _ => panic!("unexpected serial request: {line}"),
+                };
+                master.get_mut().write_all(reply.as_bytes()).unwrap();
+                line.clear();
+            }
+            assert!(line.is_empty(), "incomplete request at hangup: {line}");
+            master.into_inner()
+        });
+        let mut client = Client::new(running.addr);
+        let key = "arduino/power";
+        assert_eq!(
+            client.request(json!({"op":"subscribe", "key":key}))["status"],
+            "ok"
+        );
+        let event = client.event(key);
+        assert_eq!(event["event"], "measurement");
+        assert_eq!(event["status"], "ok");
+        assert_eq!(event["value"], 17);
+        let key = "arduino/designer/seed";
+        assert_eq!(client.request(json!({"op":"get", "key":key}))["value"], 17);
+        assert_eq!(
+            client.request(json!({"op":"set", "key":key, "value":42}))["status"],
+            "ok"
+        );
+        assert_eq!(client.request(json!({"op":"get", "key":key}))["value"], 42);
+        drop(client);
+        drop(running);
+        assert_eq!(worker.stop_reason(), Some(StopReason::Shutdown));
+        let master = emulator.join().unwrap();
+        // Keep the PTY alive while verifying that shutdown released the slave.
+        let reopened = lab_server::startup::open_serial(&config.ports[0], Duration::ZERO).unwrap();
+        drop(reopened);
+        drop(master);
+    });
+}
+
 #[test]
 fn cli_requires_config_and_rejects_ambiguous_arguments() {
     assert_eq!(

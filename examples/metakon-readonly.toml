@@ -1,5 +1,5 @@
 # Hardware template for METAKON 513/523/533, initially READ ONLY.
-# Set the actual COM name, instrument address, existing zero-based channel,
+# Set the actual serial port name (COMx or /dev/...), instrument address, existing zero-based channel,
 # decimal scale and engineering unit BEFORE running; see docs/metakon-hardware-test.md.
 [tcp]
 bind = "127.0.0.1:7240"
@@ -9,7 +9,7 @@ enabled = false
 
 [[ports]]
 id = "metakon_bus"
-name = "REPLACE_WITH_ACTUAL_COM_PORT"
+name = "REPLACE_WITH_ACTUAL_PORT"
 # The manufacturer specifies 8N1 and supports 9600; the actual configured baud is unknown.
 baud = 9600
 data_bits = 8
